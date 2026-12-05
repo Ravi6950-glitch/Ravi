@@ -1,0 +1,326 @@
+'use strict';
+// Drives CallBridge with fake carrier and fake providers, so the call flow is
+// exercised without touching Plivo, Sarvam or an LLM.
+
+const test = require('node:test');
+const assert = require('node:assert');
+const { EventEmitter } = require('node:events');
+
+const { CallBridge } = require('../src/bridge');
+const { pcm16ToMulaw } = require('../../../packages/core/src/audio');
+const { stripWavHeader } = require('../src/providers/sarvam-tts');
+
+// ------------------------------------------------------------------ fakes
+
+class FakeWs extends EventEmitter {
+  constructor() { super(); this.readyState = 1; this.sent = []; this.closed = false; }
+  send(data) { this.sent.push(JSON.parse(data)); }
+  close() { this.closed = true; this.readyState = 3; this.emit('close'); }
+  events(name) { return this.sent.filter((m) => m.event === name); }
+}
+
+class FakeStt extends EventEmitter {
+  constructor() { super(); this.written = 0; this.flushes = 0; this.closedCount = 0; }
+  connect() { this.connected = true; return this; }
+  write(buf) { this.written += buf.length; }
+  flush() { this.flushes++; }
+  close() { this.closedCount++; }
+}
+
+class FakeTts {
+  constructor() { this.calls = []; }
+  async synthesize({ text, language, tier }) {
+    this.calls.push({ text, language, tier });
+    const samples = new Int16Array(160);
+    for (let i = 0; i < samples.length; i++) samples[i] = Math.round(4000 * Math.sin(i / 4));
+    return {
+      pcm: Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength),
+      sampleRate: 16000, chars: text.length, ms: 42,
+    };
+  }
+}
+
+class FakeLlm {
+  constructor(scripted = []) { this.scripted = scripted; this.calls = []; }
+  async reply({ messages }) {
+    this.calls.push(messages[messages.length - 1]);
+    const next = this.scripted.shift() || { text: 'Okay.', toolCalls: [] };
+    return { ms: 30, toolCalls: [], ...next };
+  }
+}
+
+function agentFixture(over = {}) {
+  return {
+    id: 'agent-1', workspace_id: 'ws-1', name: 'Priya',
+    voice_tier: 'boost', voice_id: 'voice-x',
+    primary_lang: 'te-IN', fallback_langs: ['hi-IN', 'en-IN'],
+    system_prompt: 'Sunrise Clinic. Open 9am to 8pm.',
+    greeting: 'Hello, how can I help you?',
+    disclosure: 'This call is handled by an AI assistant and may be recorded.',
+    handoff_number: '+919000000000', direction: 'inbound', is_active: true,
+    ...over,
+  };
+}
+
+function build(scripted = []) {
+  const ws = new FakeWs(), stt = new FakeStt(), tts = new FakeTts(), llm = new FakeLlm(scripted);
+  const bridge = new CallBridge({
+    ws, agent: agentFixture(), businessName: 'Sunrise Clinic', stt, tts, llm,
+    logger: { info() {}, error() {}, warn() {} },
+  });
+  bridge.start();
+  return { ws, stt, tts, llm, bridge };
+}
+
+const speechFrame = () => pcm16ToMulaw(
+  Int16Array.from({ length: 160 }, (_, i) => Math.round(9000 * Math.sin(i / 3)))
+);
+const silenceFrame = () => pcm16ToMulaw(new Int16Array(160));
+
+function sendMedia(ws, frame, count) {
+  for (let i = 0; i < count; i++) {
+    ws.emit('message', Buffer.from(JSON.stringify({
+      event: 'media', media: { payload: frame.toString('base64') },
+    })));
+  }
+}
+const startCall = (ws) => ws.emit('message', Buffer.from(JSON.stringify({
+  event: 'start', start: { streamId: 'st-1', callId: 'call-abc' },
+})));
+const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+
+// ------------------------------------------------------------------ tests
+
+test('the disclosure is spoken before anything else', async () => {
+  const { ws, tts } = build();
+  startCall(ws);
+  await tick();
+  assert.strictEqual(tts.calls.length, 1);
+  assert.ok(tts.calls[0].text.startsWith('This call is handled by an AI assistant'),
+    `got: ${tts.calls[0].text}`);
+  assert.ok(tts.calls[0].text.includes('how can I help you'), 'greeting must follow the disclosure');
+});
+
+test('the disclosure cannot be dropped by a prompt edit', () => {
+  // It is a separate column read by the bridge, not a line in system_prompt.
+  const { bridge } = build();
+  assert.ok(bridge.agent.disclosure.length > 0);
+  assert.ok(!bridge.agent.system_prompt.includes('AI assistant'));
+});
+
+test('caller audio is forwarded to speech-to-text, upsampled to 16 kHz', async () => {
+  const { ws, stt } = build();
+  startCall(ws);
+  sendMedia(ws, speechFrame(), 5);
+  // 160 mu-law bytes -> 320 samples at 16 kHz -> 640 bytes per frame.
+  assert.strictEqual(stt.written, 5 * 640);
+});
+
+test('speech then silence produces one model call and one reply', async () => {
+  const { ws, stt, tts, llm, bridge } = build([{ text: 'Sure, tomorrow at 5 PM works.' }]);
+  startCall(ws);
+  await tick(60);
+  bridge.agentSpeaking = false;              // greeting finished playing
+  bridge.detector.setAgentSpeaking(false);
+
+  stt.emit('final', { text: 'I need an appointment', lang: 'te-IN' });
+  sendMedia(ws, speechFrame(), 25);          // 500ms of speech
+  sendMedia(ws, silenceFrame(), 40);         // 800ms of silence -> end of turn
+  await tick(60);
+
+  assert.strictEqual(llm.calls.length, 1, 'model called exactly once');
+  assert.strictEqual(llm.calls[0].content, 'I need an appointment');
+  assert.ok(stt.flushes >= 1, 'stt must be flushed at end of turn');
+  const spoken = tts.calls.map((c) => c.text);
+  assert.ok(spoken.includes('Sure, tomorrow at 5 PM works.'), `spoken: ${JSON.stringify(spoken)}`);
+});
+
+test('audio sent to the carrier is mu-law base64 at 8 kHz', async () => {
+  const { ws } = build();
+  startCall(ws);
+  await tick();
+  const play = ws.events('playAudio');
+  assert.strictEqual(play.length, 1);
+  assert.strictEqual(play[0].media.contentType, 'audio/x-mulaw');
+  assert.strictEqual(play[0].media.sampleRate, 8000);
+  const bytes = Buffer.from(play[0].media.payload, 'base64');
+  assert.strictEqual(bytes.length, 80, '160 samples at 16 kHz -> 80 at 8 kHz');
+});
+
+test('a caller interrupting triggers clearAudio', async () => {
+  const { ws, bridge } = build();
+  startCall(ws);
+  await tick(5);
+  assert.strictEqual(bridge.agentSpeaking, true, 'agent should hold the floor after greeting');
+  sendMedia(ws, speechFrame(), 15);          // 300ms over the agent
+  assert.strictEqual(ws.events('clearAudio').length, 1, 'must flush carrier buffer on barge-in');
+  assert.strictEqual(bridge.agentSpeaking, false);
+});
+
+test('silence during the greeting is not an interruption', async () => {
+  const { ws } = build();
+  startCall(ws);
+  await tick(5);
+  sendMedia(ws, silenceFrame(), 50);
+  assert.strictEqual(ws.events('clearAudio').length, 0);
+});
+
+test('a booking tool call raises an appointment event', async () => {
+  const { ws, stt, bridge } = build([{
+    text: 'Booked for 5 PM.',
+    toolCalls: [{
+      id: 't1',
+      function: {
+        name: 'book_appointment',
+        arguments: JSON.stringify({ person_name: 'Rahul', starts_at_iso: '2026-12-06T17:00:00+05:30' }),
+      },
+    }],
+  }]);
+  const booked = [];
+  bridge.on('book_appointment', (a) => booked.push(a));
+
+  startCall(ws);
+  await tick(60);
+  bridge.agentSpeaking = false; bridge.detector.setAgentSpeaking(false);
+  stt.emit('final', { text: 'Tomorrow 5 PM please', lang: 'te-IN' });
+  sendMedia(ws, speechFrame(), 25);
+  sendMedia(ws, silenceFrame(), 40);
+  await tick(80);
+
+  assert.strictEqual(booked.length, 1);
+  assert.strictEqual(booked[0].person_name, 'Rahul');
+  assert.strictEqual(bridge.outcome, 'booked');
+});
+
+test('a transfer ends the call and reports the handoff number', async () => {
+  const { ws, stt, bridge } = build([{
+    text: '',
+    toolCalls: [{ id: 't2', function: { name: 'transfer_to_human', arguments: '{"reason":"medical"}' } }],
+  }]);
+  const transfers = []; const finished = [];
+  bridge.on('transfer', (t) => transfers.push(t));
+  bridge.on('finished', (s) => finished.push(s));
+
+  startCall(ws);
+  await tick(60);
+  bridge.agentSpeaking = false; bridge.detector.setAgentSpeaking(false);
+  stt.emit('final', { text: 'I have chest pain', lang: 'en-IN' });
+  sendMedia(ws, speechFrame(), 25);
+  sendMedia(ws, silenceFrame(), 40);
+  await tick(100);
+
+  assert.strictEqual(transfers.length, 1);
+  assert.strictEqual(transfers[0].to, '+919000000000');
+  assert.strictEqual(finished.length, 1);
+  assert.strictEqual(bridge.outcome, 'handoff');
+});
+
+test('a model failure never leaves the caller in silence', async () => {
+  const { ws, stt, tts, bridge } = build();
+  bridge.llm = { async reply() { throw new Error('upstream 500'); } };
+  startCall(ws);
+  await tick(60);
+  bridge.agentSpeaking = false; bridge.detector.setAgentSpeaking(false);
+  stt.emit('final', { text: 'hello', lang: 'en-IN' });
+  sendMedia(ws, speechFrame(), 25);
+  sendMedia(ws, silenceFrame(), 40);
+  await tick(80);
+  const spoken = tts.calls.map((c) => c.text).join(' ');
+  assert.ok(/say it once more/.test(spoken), `expected a recovery line, got: ${spoken}`);
+});
+
+test('the VAD firing on noise does not call the model', async () => {
+  const { ws, llm, bridge } = build();
+  startCall(ws);
+  await tick(60);
+  bridge.agentSpeaking = false; bridge.detector.setAgentSpeaking(false);
+  // No transcript arrived, so there is nothing to answer.
+  sendMedia(ws, speechFrame(), 25);
+  sendMedia(ws, silenceFrame(), 40);
+  await tick(60);
+  assert.strictEqual(llm.calls.length, 0);
+});
+
+test('answeredSeconds is zero for a call that never connected', () => {
+  const { bridge } = build();
+  assert.strictEqual(bridge.answeredSeconds(), 0);
+  let summary;
+  bridge.on('finished', (s) => { summary = s; });
+  bridge.finish('no_answer');
+  assert.strictEqual(summary.answered, false);
+  assert.strictEqual(summary.answeredSeconds, 0);
+});
+
+test('stop from the carrier finishes the call once and closes stt', async () => {
+  const { ws, stt, bridge } = build();
+  const finished = [];
+  bridge.on('finished', (s) => finished.push(s));
+  startCall(ws);
+  await tick(20);
+  ws.emit('message', Buffer.from(JSON.stringify({ event: 'stop' })));
+  ws.emit('message', Buffer.from(JSON.stringify({ event: 'stop' })));  // duplicate
+  assert.strictEqual(finished.length, 1, 'finish must be idempotent');
+  assert.strictEqual(stt.closedCount, 1);
+  assert.strictEqual(finished[0].answered, true);
+});
+
+test('transcript records both speakers in order with timings', async () => {
+  const { ws, stt, bridge } = build([{ text: 'Yes, 5 PM is free.' }]);
+  startCall(ws);
+  await tick(60);
+  bridge.agentSpeaking = false; bridge.detector.setAgentSpeaking(false);
+  stt.emit('final', { text: 'Is 5 PM free?', lang: 'te-IN' });
+  sendMedia(ws, speechFrame(), 25);
+  sendMedia(ws, silenceFrame(), 40);
+  await tick(80);
+
+  const t = bridge.transcript;
+  assert.ok(t.length >= 3, `expected disclosure + caller + agent, got ${t.length}`);
+  assert.strictEqual(t[0].speaker, 'system');
+  const caller = t.find((x) => x.speaker === 'caller');
+  const agent = t.find((x) => x.speaker === 'agent');
+  assert.strictEqual(caller.text, 'Is 5 PM free?');
+  assert.strictEqual(agent.text, 'Yes, 5 PM is free.');
+  assert.strictEqual(typeof agent.ttsMs, 'number');
+  assert.deepStrictEqual(t.map((x) => x.seq), t.map((_, i) => i), 'seq must be dense and ordered');
+});
+
+test('prompt history is trimmed so latency does not grow all call', async () => {
+  const { ws, stt, bridge } = build(Array.from({ length: 30 }, () => ({ text: 'Okay.' })));
+  startCall(ws);
+  await tick(40);
+  for (let i = 0; i < 30; i++) {
+    bridge.agentSpeaking = false; bridge.detector.setAgentSpeaking(false);
+    stt.emit('final', { text: `turn ${i}`, lang: 'en-IN' });
+    sendMedia(ws, speechFrame(), 25);
+    sendMedia(ws, silenceFrame(), 40);
+    await tick(15);
+  }
+  assert.ok(bridge.messages.length <= 21, `history grew to ${bridge.messages.length}`);
+  assert.strictEqual(bridge.messages[0].role, 'system', 'system prompt must survive trimming');
+});
+
+test('the detected language follows the caller', async () => {
+  const { ws, stt, tts, bridge } = build([{ text: 'जी बिल्कुल।' }]);
+  startCall(ws);
+  await tick(60);
+  bridge.agentSpeaking = false; bridge.detector.setAgentSpeaking(false);
+  stt.emit('final', { text: 'मुझे अपॉइंटमेंट चाहिए', lang: 'hi-IN' });
+  sendMedia(ws, speechFrame(), 25);
+  sendMedia(ws, silenceFrame(), 40);
+  await tick(80);
+  assert.strictEqual(bridge.detectedLang, 'hi-IN');
+  assert.strictEqual(tts.calls[tts.calls.length - 1].language, 'hi-IN',
+    'reply must be synthesised in the caller language');
+});
+
+test('WAV header is stripped so playback has no click', () => {
+  const data = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+  const wav = Buffer.concat([
+    Buffer.from('RIFF'), u32(36 + data.length), Buffer.from('WAVE'),
+    Buffer.from('fmt '), u32(16), Buffer.alloc(16),
+    Buffer.from('data'), u32(data.length), data,
+  ]);
+  assert.deepStrictEqual(stripWavHeader(wav), data);
+  function u32(n) { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; }
+});

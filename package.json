@@ -1,0 +1,15 @@
+{
+  "name": "ai-calling-platform",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "test": "npm run test:core && npm run test:voice && npm run test:web",
+    "test:core": "cd packages/core && node --test \"test/*.test.js\"",
+    "test:voice": "cd apps/voice && node --test \"test/*.test.js\"",
+    "test:web": "cd apps/web && node --test \"test/*.test.js\"",
+    "web": "node apps/web/src/server.js",
+    "voice": "node apps/voice/src/server.js",
+    "db:load": "psql \"$DATABASE_URL\" -f packages/db/schema.sql"
+  }
+}

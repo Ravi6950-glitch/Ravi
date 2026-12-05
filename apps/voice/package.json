@@ -1,0 +1,14 @@
+{
+  "name": "@app/voice",
+  "version": "0.1.0",
+  "private": true,
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test \"test/*.test.js\""
+  },
+  "dependencies": {
+    "ws": "8.18.0",
+    "pg": "8.13.1"
+  }
+}
