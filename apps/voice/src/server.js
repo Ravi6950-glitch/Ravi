@@ -16,11 +16,17 @@ const PORT = Number(process.env.VOICE_PORT || 8080);
 const PUBLIC_WSS = process.env.VOICE_PUBLIC_WSS || `wss://localhost:${PORT}/stream`;
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-const tts = new SarvamTts({ apiKey: process.env.SARVAM_API_KEY });
-const llm = new ConversationModel({
+
+// Built on first use rather than at import. Constructing them eagerly makes the
+// module impossible to require without a full set of keys, and turns a missing
+// key into a crash at startup instead of a clear error on the call that needs it.
+let _tts = null;
+let _llm = null;
+const getTts = () => (_tts ||= new SarvamTts({ apiKey: process.env.SARVAM_API_KEY }));
+const getLlm = () => (_llm ||= new ConversationModel({
   apiKey: process.env.LLM_API_KEY,
   model: process.env.LLM_MODEL || 'gpt-4o-mini',
-});
+}));
 
 // ------------------------------------------------------------------ data access
 
@@ -100,6 +106,48 @@ async function persistCall(agent, summary) {
   }
 }
 
+// ------------------------------------------------------------------ demo agent
+
+const DEMO_GREETINGS = {
+  'te-IN': 'నమస్కారం! నేను మీ AI రిసెప్షనిస్ట్‌ని. ఎలా సహాయపడగలను?',
+  'hi-IN': 'नमस्ते! मैं आपकी AI रिसेप्शनिस्ट हूँ। मैं कैसे मदद कर सकती हूँ?',
+  'en-IN': 'Hello! I am your AI receptionist. How can I help you today?',
+};
+
+/**
+ * A throwaway agent for the public demo. It is not stored and belongs to no
+ * workspace, so a demo call is never billed to a customer. The disclosure is
+ * the same one real calls use.
+ */
+function buildDemoAgent({ language, businessName }) {
+  const lang = DEMO_GREETINGS[language] ? language : 'te-IN';
+  return {
+    id: null,
+    workspace_id: null,
+    isDemo: true,
+    name: 'Priya',
+    voice_tier: process.env.DEMO_VOICE_TIER || 'boost',
+    voice_id: process.env.DEMO_VOICE_ID || 'anushka',
+    primary_lang: lang,
+    fallback_langs: ['hi-IN', 'en-IN'],
+    business_name: businessName,
+    greeting: DEMO_GREETINGS[lang],
+    disclosure: 'This call is handled by an AI assistant and may be recorded.',
+    handoff_number: null,
+    direction: 'outbound',
+    is_active: true,
+    system_prompt: [
+      `You are demonstrating an AI receptionist to the owner of ${businessName}.`,
+      'They asked to be called so they could hear how it sounds.',
+      'Greet them, say briefly that you can answer their calls day and night,',
+      'book appointments and pass urgent calls to their team.',
+      'Ask if they would like to hear you book a sample appointment.',
+      'Keep the whole call under about ninety seconds and stay warm and brief.',
+      'Do not ask for payment details and do not promise prices.',
+    ].join(' '),
+  };
+}
+
 // ------------------------------------------------------------------ http
 
 const server = http.createServer(async (req, res) => {
@@ -108,6 +156,23 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({ ok: true }));
+  }
+
+  // Public demo. The visitor asked us to call them, so there is no number
+  // lookup and no wallet: this call is our marketing cost, not a customer's.
+  if (url.pathname === '/plivo/demo-answer') {
+    const qs = new URLSearchParams({
+      lang: url.searchParams.get('lang') || 'te-IN',
+      business: url.searchParams.get('business') || 'your business',
+      demo: url.searchParams.get('demo') || '',
+    }).toString();
+    res.writeHead(200, { 'Content-Type': 'application/xml' });
+    return res.end(
+      `<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Stream bidirectional="true" keepCallAlive="true" contentType="audio/x-mulaw;rate=8000" streamTimeout="180">${PUBLIC_WSS}?${qs}</Stream>
+</Response>`
+    );
   }
 
   // Plivo fetches this when a call lands. The XML tells it to open the audio
@@ -153,7 +218,16 @@ wss.on('connection', async (ws, req) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const to = url.searchParams.get('to');
 
-  const agent = await loadAgentForNumber(to).catch(() => null);
+  const demoId = url.searchParams.get('demo');
+  const isDemo = Boolean(demoId);
+
+  const agent = isDemo
+    ? buildDemoAgent({
+        language: url.searchParams.get('lang'),
+        businessName: url.searchParams.get('business') || 'your business',
+      })
+    : await loadAgentForNumber(to).catch(() => null);
+
   if (!agent) { ws.close(); return; }
 
   const stt = new SarvamSttStream({
@@ -163,10 +237,11 @@ wss.on('connection', async (ws, req) => {
   });
 
   const bridge = new CallBridge({
-    ws, agent, businessName: agent.business_name, stt, tts, llm,
+    ws, agent, businessName: agent.business_name, stt, tts: getTts(), llm: getLlm(),
   });
 
   bridge.on('book_appointment', async (args) => {
+    if (isDemo) return;   // nothing real to book on a demo call
     await pool.query(
       `INSERT INTO appointment (workspace_id, person_name, person_phone, starts_at, notes)
        VALUES ($1,$2,$3,$4,$5)`,
@@ -176,6 +251,14 @@ wss.on('connection', async (ws, req) => {
 
   bridge.on('finished', async (summary) => {
     try {
+      if (isDemo) {
+        // No wallet to debit. Just close the demo record out.
+        await pool.query(
+          `UPDATE demo_call SET status = 'completed' WHERE id = $1`, [demoId]
+        ).catch(() => {});
+        console.info(`[demo] ${summary.answeredSeconds}s (${summary.reason})`);
+        return;
+      }
       const { cost } = await persistCall(agent, summary);
       console.info(`[call] ${summary.carrierCallId} ${summary.answeredSeconds}s billed ${cost} paise (${summary.reason})`);
     } catch (e) {
@@ -190,4 +273,4 @@ if (require.main === module) {
   server.listen(PORT, () => console.info(`voice service on :${PORT}`));
 }
 
-module.exports = { server, loadAgentForNumber, persistCall };
+module.exports = { server, loadAgentForNumber, persistCall, buildDemoAgent };

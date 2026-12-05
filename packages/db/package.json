@@ -1,0 +1,12 @@
+{
+  "name": "@pilupu/db",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Postgres schema and the wallet invariants, tested against a real server",
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  },
+  "devDependencies": {
+    "pg": "8.13.1"
+  }
+}

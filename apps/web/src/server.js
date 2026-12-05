@@ -8,6 +8,11 @@ const { Pool } = require('pg');
 const brand = require('../../../brand.config');
 const pages = require('./pages');
 const { verifySignature, parsePaymentEvent } = require('./razorpay');
+const auth = require('./auth');
+const demoGate = require('./demo');
+const { PlivoClient } = require('../../voice/src/providers/plivo');
+const sessionLib = require('../../../packages/core/src/auth/session');
+const { maskPhone } = require('../../../packages/core/src/phone');
 
 const PORT = Number(process.env.WEB_PORT || 3000);
 const DEMO = !process.env.DATABASE_URL;   // run the storefront with no database
@@ -27,6 +32,55 @@ const SAMPLE = {
   ],
 };
 
+const OTP_SECRET = process.env.OTP_SECRET || '';
+const SECURE_COOKIES = process.env.NODE_ENV === 'production';
+const VOICE_PUBLIC_URL = process.env.VOICE_PUBLIC_URL || '';
+const DEMO_FROM_NUMBER = process.env.DEMO_FROM_NUMBER || '';
+
+const plivo = (process.env.PLIVO_AUTH_ID && process.env.PLIVO_AUTH_TOKEN)
+  ? new PlivoClient({ authId: process.env.PLIVO_AUTH_ID, authToken: process.env.PLIVO_AUTH_TOKEN })
+  : null;
+
+/**
+ * Client IP. Behind a proxy the socket address is the proxy, so the left-most
+ * X-Forwarded-For entry is used. Only trust it when TRUST_PROXY is set: taking
+ * a client-supplied header at face value would let anyone reset their own
+ * rate-limit bucket by changing one header.
+ */
+function clientIp(req) {
+  if (process.env.TRUST_PROXY === '1') {
+    const fwd = req.headers['x-forwarded-for'];
+    if (fwd) {
+      const first = String(fwd).split(',')[0].trim();
+      if (first) return first;
+    }
+  }
+  const addr = req.socket.remoteAddress || '';
+  return addr.replace(/^::ffff:/, '') || null;   // unwrap IPv4-mapped IPv6
+}
+
+/**
+ * Reject cross-site form posts. SameSite=Lax already covers the session cookie,
+ * and this closes the gap for requests that carry no cookie at all.
+ */
+function sameOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;                      // non-browser client, e.g. curl
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch { return false; }
+}
+
+const json = (res, status, obj, extraHeaders = {}) => {
+  res.writeHead(status, {
+    'Content-Type': 'application/json',
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'no-store',
+    ...extraHeaders,
+  });
+  res.end(JSON.stringify(obj));
+};
+
 function send(res, status, body, type = 'text/html; charset=utf-8') {
   res.writeHead(status, {
     'Content-Type': type,
@@ -42,12 +96,44 @@ function readRawBody(req, limit = 1e6) {
     let size = 0;
     req.on('data', (c) => {
       size += c.length;
-      if (size > limit) { reject(new Error('body too large')); req.destroy(); return; }
+      if (size > limit) {
+        // Stop reading, but leave the socket alive. Destroying it here would
+        // tear the connection down before the handler can write its status,
+        // so the client would see a dropped connection instead of a 413 it
+        // can actually act on.
+        req.pause();
+        const err = new Error('body too large');
+        err.tooLarge = true;
+        reject(err);
+        return;
+      }
       chunks.push(c);
     });
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
+}
+
+/**
+ * Read a body, answering the client itself if it cannot. Returns null once a
+ * response has been sent, so a caller only has to bail out. Every JSON route
+ * goes through this, so an oversized or malformed body is one behaviour in one
+ * place rather than a per-route `.catch()` that is easy to forget.
+ */
+async function takeBody(req, res, { raw = false } = {}) {
+  try {
+    const bytes = await readRawBody(req, raw ? 1e6 : 64 * 1024);
+    if (raw) return bytes;
+    if (!bytes.length) return {};
+    return JSON.parse(bytes.toString('utf8'));
+  } catch (e) {
+    if (e.tooLarge) {
+      json(res, 413, { error: 'Request too large.' }, { Connection: 'close' });
+    } else {
+      json(res, 400, { error: 'Bad request.' });
+    }
+    return null;
+  }
 }
 
 async function loadDashboard(workspaceId) {
@@ -79,7 +165,8 @@ const server = http.createServer(async (req, res) => {
     if (path === '/api/razorpay/webhook') {
       if (req.method !== 'POST') return send(res, 405, 'Method not allowed', 'text/plain');
 
-      const raw = await readRawBody(req);
+      const raw = await takeBody(req, res, { raw: true });
+      if (!raw) return;
       const ok = verifySignature({
         rawBody: raw,                                       // raw bytes, never re-serialised
         signature: req.headers['x-razorpay-signature'],
@@ -108,6 +195,116 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, JSON.stringify({ ok: true }), 'application/json');
     }
 
+    // ---------------------------------------------------- auth
+    if (path.startsWith('/api/') && req.method === 'POST' && path !== '/api/razorpay/webhook') {
+      if (!sameOrigin(req)) return json(res, 403, { error: 'Cross-site request refused.' });
+      if (DEMO) return json(res, 503, { error: 'Not configured yet: set DATABASE_URL.' });
+    }
+
+    if (path === '/api/auth/otp/send' && req.method === 'POST') {
+      if (!OTP_SECRET) return json(res, 503, { error: 'Sign-in is not configured yet.' });
+      const body = await takeBody(req, res);
+      if (!body) return;
+
+      const out = await auth.sendOtp(pool, {
+        phoneInput: body.phone, ip: clientIp(req), secret: OTP_SECRET,
+      });
+      if (!out.ok) {
+        return json(res, out.status, { error: out.error },
+          out.retryAfterSec ? { 'Retry-After': String(out.retryAfterSec) } : {});
+      }
+
+      const text = `${out.code} is your ${brand.name} sign-in code. It expires in 5 minutes.`;
+      if (plivo && DEMO_FROM_NUMBER) {
+        try {
+          await plivo.sendSms({ from: DEMO_FROM_NUMBER, to: out.phone, text });
+        } catch (e) {
+          console.error('[otp-sms]', maskPhone(out.phone), e.message);
+          return json(res, 502, { error: 'Could not send the code. Please try again.' });
+        }
+      } else {
+        // No SMS provider wired up yet: log it so local testing still works.
+        // The code is never returned in the response.
+        console.info(`[otp] ${maskPhone(out.phone)} code=${out.code} (no SMS provider configured)`);
+      }
+      return json(res, 200, { ok: true, phone: maskPhone(out.phone), expiresInSec: out.expiresInSec });
+    }
+
+    if (path === '/api/auth/otp/verify' && req.method === 'POST') {
+      if (!OTP_SECRET) return json(res, 503, { error: 'Sign-in is not configured yet.' });
+      const body = await takeBody(req, res);
+      if (!body) return;
+
+      const out = await auth.verifyOtp(pool, {
+        phoneInput: body.phone, code: body.code,
+        businessName: body.business, secret: OTP_SECRET,
+      });
+      if (!out.ok) return json(res, out.status, { error: out.error });
+
+      return json(res, 200, { ok: true, isNewAccount: out.isNewAccount }, {
+        'Set-Cookie': sessionLib.buildCookie(out.token, { secure: SECURE_COOKIES }),
+      });
+    }
+
+    if (path === '/logout') {
+      if (!DEMO) await auth.revokeSession(pool, req.headers.cookie).catch(() => {});
+      res.writeHead(302, {
+        Location: '/',
+        'Set-Cookie': sessionLib.clearCookie({ secure: SECURE_COOKIES }),
+      });
+      return res.end();
+    }
+
+    // ---------------------------------------------------- demo call
+    if (path === '/api/demo/call' && req.method === 'POST') {
+      const body = await takeBody(req, res);
+      if (!body) return;
+
+      const ip = clientIp(req);
+      const gate = await demoGate.authorise(pool, {
+        phoneInput: body.phone, businessName: body.business,
+        language: body.language, isOwnNumber: body.own === true, ip,
+      });
+      if (!gate.ok) {
+        return json(res, gate.status, { error: gate.error },
+          gate.retryAfterSec ? { 'Retry-After': String(gate.retryAfterSec) } : {});
+      }
+
+      if (!plivo || !DEMO_FROM_NUMBER || !VOICE_PUBLIC_URL) {
+        return json(res, 503, { error: 'Demo calling is not switched on yet.' });
+      }
+
+      // Record the request BEFORE dialling, so a provider error cannot be
+      // retried in a loop to bypass the rate limit.
+      const { rows } = await pool.query(
+        `INSERT INTO demo_call (phone_e164, business_name, language, ip)
+         VALUES ($1,$2,$3,$4) RETURNING id`,
+        [gate.phone, gate.businessName, gate.language, ip]
+      );
+      const demoId = rows[0].id;
+
+      const answerUrl = `${VOICE_PUBLIC_URL}/plivo/demo-answer`
+        + `?lang=${encodeURIComponent(gate.language)}`
+        + `&business=${encodeURIComponent(gate.businessName)}`
+        + `&demo=${encodeURIComponent(demoId)}`;
+
+      try {
+        const call = await plivo.placeCall({
+          from: DEMO_FROM_NUMBER, to: gate.phone, answerUrl, ringTimeout: 30,
+        });
+        await pool.query(
+          `UPDATE demo_call SET status='placed', carrier_call_id=$2 WHERE id=$1`,
+          [demoId, call.callUuid]
+        );
+        console.info(`[demo] placed to ${maskPhone(gate.phone)} lang=${gate.language}`);
+        return json(res, 200, { ok: true });
+      } catch (e) {
+        await pool.query(`UPDATE demo_call SET status='failed' WHERE id=$1`, [demoId]);
+        console.error('[demo]', maskPhone(gate.phone), e.message);
+        return json(res, 502, { error: 'Could not place the call. Please try again shortly.' });
+      }
+    }
+
     if (path === '/health') {
       return send(res, 200, JSON.stringify({ ok: true, demo: DEMO }), 'application/json');
     }
@@ -116,24 +313,26 @@ const server = http.createServer(async (req, res) => {
     if (path === '/') return send(res, 200, pages.landing());
     if (path === '/pricing') return send(res, 200, pages.pricing());
 
+    if (path === '/demo') return send(res, 200, pages.demo());
+    if (path === '/signup') return send(res, 200, pages.signup());
+
     if (path === '/dashboard') {
-      const workspaceId = url.searchParams.get('workspace');
-      const data = await loadDashboard(workspaceId);
+      if (DEMO) return send(res, 200, pages.dashboard(SAMPLE));
+      const session = await auth.currentSession(pool, req.headers.cookie);
+      if (!session) { res.writeHead(302, { Location: '/signup' }); return res.end(); }
+      const data = await loadDashboard(session.workspaceId);
       return send(res, 200, pages.dashboard(data));
     }
 
     const policyPage = pages.policy(path.slice(1));
     if (policyPage) return send(res, 200, policyPage);
 
-    if (path === '/signup' || path === '/demo' || path === '/recharge') {
+    if (path === '/recharge') {
       return send(res, 200, pages.layout({
-        title: `${path === '/demo' ? 'Hear it call you' : 'Start free'} — ${brand.name}`,
+        title: `Add coins — ${brand.name}`,
         body: `<section><div class="wrap"><div class="prose">
-          <h1>${path === '/demo' ? 'Hear it call you' : path === '/recharge' ? 'Add coins' : 'Start free'}</h1>
-          <p>Not wired up yet. This route is where the ${
-            path === '/demo' ? 'enter-your-number demo call' :
-            path === '/recharge' ? 'Razorpay checkout' : 'phone-OTP signup'
-          } goes.</p>
+          <h1>Add coins</h1>
+          <p>Not wired up yet. This route is where the Razorpay checkout goes.</p>
           <p><a class="btn" href="/">Back to home</a></p>
         </div></div></section>`,
       }));

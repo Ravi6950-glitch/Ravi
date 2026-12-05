@@ -35,9 +35,14 @@ apps/web/              storefront, dashboard, Razorpay webhook (no build step)
 ```bash
 cp .env.example .env          # fill in the keys
 npm install
-npm test                      # 67 tests, no network or keys needed
+npm test                      # 113 tests, no network, keys or database needed
 
-psql "$DATABASE_URL" -f packages/db/schema.sql
+npm run db:load               # schema + migrations
+
+# The wallet is enforced in SQL, so those invariants are tested against a real
+# server. With a database pointed at, the same command runs 146.
+TEST_DATABASE_URL="$DATABASE_URL" npm test
+npm run db:verify             # the same invariants, straight through psql
 
 npm run web                   # storefront on :3000 (works with no DATABASE_URL)
 npm run voice                 # voice bridge on :8080 (needs keys)
@@ -51,6 +56,61 @@ is wired up.
 
 Edit `brand.config.js`, or set the `BRAND_*` variables. Nothing else hardcodes a
 name, colour, price or address. `Pilupu` (Telugu for "a call") is a placeholder.
+
+## Signing up
+
+Sign-in is a phone number and a six-digit code. No passwords, because the phone
+number is the thing that actually matters here — it is how the business is
+reached, how DLT registration is keyed, and how a wallet is identified.
+
+```
+POST /api/auth/otp/send    { phone }                -> code sent by SMS
+POST /api/auth/otp/verify  { phone, code, business } -> session cookie + workspace
+GET  /logout                                         -> session revoked
+```
+
+Verifying a code for a number that has never signed in before provisions a
+workspace, a wallet and the welcome coins in a single transaction
+(`provision_workspace` in `002_auth_demo.sql`). It is idempotent: signing in
+again returns the same workspace and does not grant the bonus twice.
+
+What stands between this and the usual abuse:
+
+| Control | Why |
+| --- | --- |
+| Codes stored as HMAC-SHA256, keyed by `OTP_SECRET` and bound to the phone | A database dump does not hand over working codes, and a code lifted from one number cannot be replayed against another |
+| Five attempts per code, then the code is dead | A six-digit code is 10^6 wide; without a cap it falls to a script in minutes |
+| Single-use, burnt on success | Stops a code being replayed if it leaks from an SMS log |
+| Five minutes to live | Shrinks the window a shoulder-surfed code is worth anything |
+| 5/hour and 10/day per number, 10/hour per IP | SMS pumping costs you real money per message |
+| `Origin` must match on every POST | A form on someone else's site cannot drive your API with a visitor's cookie |
+| Cookie is 256 bits of randomness, SHA-256 at rest, HttpOnly + SameSite=Lax + Secure | The cookie in the browser is not what is in the database, so a dump does not yield live sessions |
+
+With no `DEMO_FROM_NUMBER` or Plivo keys set, codes are written to the server log
+instead of sent, so the whole flow is testable before telephony is live.
+
+## The demo call
+
+The landing page takes a number and calls it back with the agent speaking. It is
+the most persuasive thing on the site and the easiest thing to turn into a
+harassment tool, so it is gated:
+
+- the number must be a valid Indian mobile (`+91`, `[6-9]` and nine more)
+- the visitor must tick that it is their own number
+- the number must not be on the suppression list
+- two calls per number per day, three per IP per hour, five per IP per day,
+  sixty per hour and three hundred per day across the whole site
+
+The cap is written to the database **before** the call is placed, not after. If
+it were recorded afterwards, a provider error would leave no trace and the same
+request could be looped to dial a number without limit.
+
+A suppressed number is refused with "We cannot call that number" and nothing
+more. Saying *why* would turn the endpoint into a lookup for who has asked to be
+left alone.
+
+Demo calls run on a throwaway agent with no workspace, so they are never billed
+to anyone's wallet and never write appointments.
 
 ## How a call flows
 

@@ -295,6 +295,154 @@ function dashboard({ balancePaise = 0, calls = [], stats = {} }) {
   return layout({ title: `Dashboard — ${brand.name}`, body });
 }
 
+// ---------------------------------------------------------------- demo
+
+function demo() {
+  const body = `
+<section><div class="wrap">
+  <h1>Hear it call you</h1>
+  <p class="lede">Put in your number and ${brand.name} will ring you in a few seconds,
+  in the language you choose. It is the same agent your patients would reach.</p>
+
+  <div class="calc" style="max-width:520px">
+    <form id="demoForm" autocomplete="on">
+      <label for="dphone">Your mobile number</label>
+      <input id="dphone" name="phone" type="tel" inputmode="numeric"
+             placeholder="98765 43210" autocomplete="tel" required>
+
+      <label for="dbiz">Your business name</label>
+      <input id="dbiz" name="business" type="text" placeholder="Sunrise Clinic" maxlength="60">
+
+      <label for="dlang">Language</label>
+      <select id="dlang" name="language"
+        style="width:100%;padding:.55rem .7rem;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--fg);font:inherit">
+        <option value="te-IN">Telugu</option>
+        <option value="hi-IN">Hindi</option>
+        <option value="en-IN">English</option>
+      </select>
+
+      <label style="display:flex;gap:.6rem;align-items:flex-start;margin-top:1.1rem;cursor:pointer">
+        <input id="down" name="own" type="checkbox" style="width:auto;margin-top:.3rem" required>
+        <span style="font-size:.88rem;color:var(--fg)">This is my own number and I am asking to be called.</span>
+      </label>
+
+      <div class="row"><button class="btn" type="submit" id="dbtn">Call me now</button></div>
+      <p id="dmsg" role="status" aria-live="polite" style="margin:.9rem 0 0;font-size:.9rem"></p>
+    </form>
+  </div>
+
+  <div class="note">One call, about a minute. We use your number only to place this
+  call and to stop the same number being called repeatedly. It is not added to any
+  marketing list. The call opens by saying it is an AI and may be recorded.</div>
+</div></section>
+
+<script>
+(function(){
+  var f=document.getElementById('demoForm'),
+      m=document.getElementById('dmsg'),
+      b=document.getElementById('dbtn');
+  function say(t,c){ m.textContent=t; m.style.color = c==='err' ? '#a32020' : (c==='ok' ? 'var(--good)' : 'var(--muted)'); }
+  f.addEventListener('submit', function(e){
+    e.preventDefault();
+    if(!document.getElementById('down').checked){ say('Please confirm this is your own number.','err'); return; }
+    b.disabled=true; say('Placing the call…');
+    fetch('/api/demo/call',{
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({
+        phone: document.getElementById('dphone').value,
+        business: document.getElementById('dbiz').value,
+        language: document.getElementById('dlang').value,
+        own: true
+      })
+    }).then(function(r){ return r.json().then(function(j){ return {s:r.status,j:j}; }); })
+      .then(function(res){
+        if(res.s===200 && res.j.ok){ say('Calling you now. It should ring within a few seconds.','ok'); }
+        else { say(res.j.error || 'Could not place the call.','err'); b.disabled=false; }
+      })
+      .catch(function(){ say('Network problem. Please try again.','err'); b.disabled=false; });
+  });
+})();
+</script>`;
+  return layout({ title: `Hear it call you — ${brand.name}`, body,
+    description: `Get a live demo call from ${brand.name} in Telugu, Hindi or English.` });
+}
+
+// ---------------------------------------------------------------- signup
+
+function signup() {
+  const body = `
+<section><div class="wrap">
+  <h1>Start free</h1>
+  <p class="lede">Sign in with your mobile number. New accounts get
+  ${brand.pricing.welcomeCoins} coins to make test calls. No card needed.</p>
+
+  <div class="calc" style="max-width:460px">
+    <form id="step1">
+      <label for="sphone">Mobile number</label>
+      <input id="sphone" name="phone" type="tel" inputmode="numeric"
+             placeholder="98765 43210" autocomplete="tel" required>
+      <label for="sbiz">Business name</label>
+      <input id="sbiz" name="business" type="text" placeholder="Sunrise Clinic" maxlength="60">
+      <div class="row"><button class="btn" type="submit" id="sbtn">Send code</button></div>
+    </form>
+
+    <form id="step2" hidden>
+      <label for="scode">Six-digit code</label>
+      <input id="scode" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}"
+             maxlength="6" autocomplete="one-time-code" placeholder="123456" required>
+      <div class="row">
+        <button class="btn" type="submit" id="vbtn">Sign in</button>
+        <button class="btn ghost" type="button" id="backbtn">Change number</button>
+      </div>
+    </form>
+
+    <p id="smsg" role="status" aria-live="polite" style="margin:.9rem 0 0;font-size:.9rem"></p>
+  </div>
+</div></section>
+
+<script>
+(function(){
+  var s1=document.getElementById('step1'), s2=document.getElementById('step2'),
+      m=document.getElementById('smsg'), sb=document.getElementById('sbtn'),
+      vb=document.getElementById('vbtn');
+  function say(t,c){ m.textContent=t; m.style.color = c==='err' ? '#a32020' : (c==='ok' ? 'var(--good)' : 'var(--muted)'); }
+  function post(url,data){
+    return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+      .then(function(r){ return r.json().then(function(j){ return {s:r.status,j:j}; }); });
+  }
+  s1.addEventListener('submit', function(e){
+    e.preventDefault(); sb.disabled=true; say('Sending code…');
+    post('/api/auth/otp/send',{phone:document.getElementById('sphone').value})
+      .then(function(res){
+        sb.disabled=false;
+        if(res.s===200 && res.j.ok){
+          s1.hidden=true; s2.hidden=false;
+          say('Code sent to ' + res.j.phone + '. It expires in five minutes.','ok');
+          document.getElementById('scode').focus();
+        } else { say(res.j.error || 'Could not send the code.','err'); }
+      }).catch(function(){ sb.disabled=false; say('Network problem. Please try again.','err'); });
+  });
+  s2.addEventListener('submit', function(e){
+    e.preventDefault(); vb.disabled=true; say('Checking…');
+    post('/api/auth/otp/verify',{
+      phone:document.getElementById('sphone').value,
+      code:document.getElementById('scode').value,
+      business:document.getElementById('sbiz').value
+    }).then(function(res){
+      vb.disabled=false;
+      if(res.s===200 && res.j.ok){ say('Signed in. Taking you to your dashboard…','ok');
+        window.location.href='/dashboard'; }
+      else { say(res.j.error || 'Could not sign you in.','err'); }
+    }).catch(function(){ vb.disabled=false; say('Network problem. Please try again.','err'); });
+  });
+  document.getElementById('backbtn').addEventListener('click', function(){
+    s2.hidden=true; s1.hidden=false; say('');
+  });
+})();
+</script>`;
+  return layout({ title: `Start free — ${brand.name}`, body });
+}
+
 // ---------------------------------------------------------------- policies
 
 // Razorpay will not activate an account without these live, and they are also
@@ -394,4 +542,4 @@ function policy(kind) {
   });
 }
 
-module.exports = { layout, landing, pricing, dashboard, policy, rupees };
+module.exports = { layout, landing, pricing, dashboard, demo, signup, policy, rupees };
