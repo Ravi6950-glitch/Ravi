@@ -45,7 +45,9 @@ class FakeLlm {
   async reply({ messages }) {
     this.calls.push(messages[messages.length - 1]);
     const next = this.scripted.shift() || { text: 'Okay.', toolCalls: [] };
-    return { ms: 30, toolCalls: [], ...next };
+    const out = { ms: 30, toolCalls: [], ...next };
+    // A provider that does not stream reports its whole reply as unsaid.
+    return { tail: out.text, ...out };
   }
 }
 
@@ -95,10 +97,14 @@ test('the disclosure is spoken before anything else', async () => {
   const { ws, tts } = build();
   startCall(ws);
   await tick();
-  assert.strictEqual(tts.calls.length, 1);
+  // The opening line is spoken a sentence at a time, so the disclosure and the
+  // greeting are separate requests. What matters is the order: the disclosure
+  // is synthesised and sent first, and the greeting cannot overtake it.
+  assert.ok(tts.calls.length >= 1, 'nothing was spoken');
   assert.ok(tts.calls[0].text.startsWith('This call is handled by an AI assistant'),
     `got: ${tts.calls[0].text}`);
-  assert.ok(tts.calls[0].text.includes('how can I help you'), 'greeting must follow the disclosure');
+  assert.ok(tts.calls.map((c) => c.text).join(' ').includes('how can I help you'),
+    'greeting must follow the disclosure');
 });
 
 test('the disclosure cannot be dropped by a prompt edit', () => {
@@ -140,7 +146,7 @@ test('audio sent to the carrier is mu-law base64 at 8 kHz', async () => {
   startCall(ws);
   await tick();
   const play = ws.events('playAudio');
-  assert.strictEqual(play.length, 1);
+  assert.ok(play.length >= 1, 'nothing reached the carrier');
   assert.strictEqual(play[0].media.contentType, 'audio/x-mulaw');
   assert.strictEqual(play[0].media.sampleRate, 8000);
   const bytes = Buffer.from(play[0].media.payload, 'base64');
@@ -474,4 +480,189 @@ test('a transcriber that goes quiet does not hang the turn forever', async () =>
   // bridge came back and can take the next turn.
   assert.strictEqual(llm.calls.length, 0);
   assert.strictEqual(bridge.closingTurn, false, 'the turn must not be left half-closed');
+});
+
+// A synthesiser that takes a realistic amount of time per request and returns a
+// fixed length of audio, so "was this sent before the whole reply was ready?"
+// is a question the test can actually ask.
+function slowTts({ synthMs = 120, audioMs = 10 } = {}) {
+  return {
+    calls: [],
+    async synthesize({ text }) {
+      this.calls.push({ text });
+      await new Promise((r) => setTimeout(r, synthMs));
+      const samples = new Int16Array((16000 * audioMs) / 1000);
+      return { pcm: Buffer.from(samples.buffer), sampleRate: 16000, chars: text.length, ms: synthMs };
+    },
+  };
+}
+
+function bareBridge(tts, over = {}) {
+  const ws = new FakeWs();
+  const bridge = new CallBridge({
+    ws, agent: agentFixture(over), businessName: 'Clinic',
+    stt: new FakeStt(), tts, llm: new FakeLlm(),
+    logger: { info() {}, error() {}, warn() {} },
+  });
+  return { ws, bridge };
+}
+
+test('the first sentence reaches the caller before the rest of the reply is synthesised', async () => {
+  const tts = slowTts({ synthMs: 120 });
+  const { ws, bridge } = bareBridge(tts);
+
+  bridge.speak('Tuesday at eleven is free. I can book that now. Shall I?');
+  await tick(200);                                    // one synthesis done, not three
+
+  assert.strictEqual(ws.events('playAudio').length, 1,
+    'the caller is hearing nothing while the tail of the reply is still being synthesised');
+  assert.ok(tts.calls.length < 3,
+    'the whole reply was synthesised before anything was sent, so the first '
+    + 'sentence waited on sentences the caller had not reached yet');
+  await tick(400);
+  assert.strictEqual(ws.events('playAudio').length, 3, 'every sentence should arrive');
+});
+
+test('a barge-in drops the sentences that have not been sent yet', async () => {
+  const tts = slowTts({ synthMs: 120 });
+  const { ws, bridge } = bareBridge(tts);
+
+  bridge.speak('Tuesday at eleven is free. I can book that now. Shall I?');
+  await tick(200);                                    // first sentence is out
+  assert.strictEqual(ws.events('playAudio').length, 1);
+
+  bridge.stopSpeaking();                              // the caller cuts in
+  await tick(500);
+
+  assert.strictEqual(ws.events('playAudio').length, 1,
+    'the agent kept talking over the caller, one queued sentence at a time');
+  assert.strictEqual(bridge.agentSpeaking, false,
+    'the floor was taken back by a cancelled utterance');
+});
+
+test('the floor is released on the audio length from when playback started', async () => {
+  // 500ms of audio per sentence, 400ms to synthesise each. Playback of the
+  // first starts at ~400ms and all 1500ms of audio is done by ~1900ms. Timing
+  // the hold from the last synthesis instead would hold until ~2700ms.
+  const tts = slowTts({ synthMs: 400, audioMs: 500 });
+  const { bridge } = bareBridge(tts);
+
+  bridge.speak('Tuesday at eleven is free. I can book that now. Shall I?');
+  await tick(1500);
+  assert.strictEqual(bridge.agentSpeaking, true, 'audio is still playing at 1.5s');
+
+  await tick(600);                                    // ~2.1s: past the audio, short of the bug
+  assert.strictEqual(bridge.agentSpeaking, false,
+    'holding the floor after the audio ended: a caller replying now is misread '
+    + 'as interrupting and their turn is discarded');
+});
+
+test('the caller hears the first sentence before the model has finished writing', async () => {
+  const ws = new FakeWs(), stt = new FakeStt();
+  const tts = slowTts({ synthMs: 20 });
+  let modelDoneAt = null;
+
+  // A model that writes two sentences and keeps going for a while after the
+  // first, the way a real one does.
+  const llm = {
+    calls: [],
+    async reply({ onSentence }) {
+      this.calls.push(1);
+      await tick(80);
+      onSentence('Tuesday at eleven is free.');
+      await tick(300);
+      onSentence('Shall I book it?');
+      modelDoneAt = Date.now();
+      return { text: 'Tuesday at eleven is free. Shall I book it?', toolCalls: [], ms: 380, tail: '' };
+    },
+  };
+
+  const bridge = new CallBridge({
+    ws, agent: agentFixture({ greeting: 'Hi.', disclosure: 'AI.' }),
+    businessName: 'Clinic', stt, tts, llm,
+    logger: { info() {}, error() {}, warn() {} },
+  });
+  bridge.start();
+  startCall(ws);
+  await tick(600);                                    // let the opening line clear
+
+  const playsBefore = ws.events('playAudio').length;
+  const firstReplyAudioAt = new Promise((resolve) => {
+    const started = Date.now();
+    const poll = setInterval(() => {
+      if (ws.events('playAudio').length > playsBefore) { clearInterval(poll); resolve(Date.now()); }
+      if (Date.now() - started > 2000) { clearInterval(poll); resolve(null); }
+    }, 5);
+  });
+
+  stt.emit('final', { text: 'appointment kavali', lang: 'te-IN' });
+  sendMedia(ws, speechFrame(), 30);
+  sendMedia(ws, silenceFrame(), 45);
+
+  const audioAt = await firstReplyAudioAt;
+  assert.ok(audioAt, 'no reply audio at all');
+
+  // Wait for the model to finish, so there is something to compare against.
+  for (let i = 0; i < 100 && modelDoneAt === null; i++) await tick(10);
+  assert.ok(modelDoneAt, 'the model never finished');
+  assert.ok(audioAt < modelDoneAt,
+    `the caller waited for the whole reply to be written (audio ${modelDoneAt - audioAt}ms `
+    + 'after the model finished, should be before)');
+});
+
+test('a model provider that reports no unsaid tail is still spoken, not answered with silence', async () => {
+  const ws = new FakeWs(), stt = new FakeStt(), tts = new FakeTts();
+  // An older provider: returns the reply and knows nothing about onSentence.
+  const llm = { async reply() { return { text: 'We are open till eight.', toolCalls: [], ms: 20 }; } };
+
+  const bridge = new CallBridge({
+    ws, agent: agentFixture({ greeting: 'Hi.', disclosure: 'AI.' }),
+    businessName: 'Clinic', stt, tts, llm,
+    logger: { info() {}, error() {}, warn() {} },
+  });
+  bridge.start();
+  startCall(ws);
+  await tick(500);
+
+  const before = tts.calls.length;
+  stt.emit('final', { text: 'eppudu open', lang: 'te-IN' });
+  sendMedia(ws, speechFrame(), 30);
+  sendMedia(ws, silenceFrame(), 45);
+  await tick(120);
+
+  assert.ok(tts.calls.slice(before).some((c) => c.text.includes('open till eight')),
+    'the reply was never spoken: a provider that does not stream was read as having nothing to say');
+});
+
+test('a caller talking while the model is still writing does not cancel their reply', async () => {
+  const ws = new FakeWs(), stt = new FakeStt(), tts = new FakeTts();
+  // A slow model, so the caller has a long pause to talk into.
+  const llm = {
+    calls: [],
+    async reply() {
+      this.calls.push(1);
+      await tick(500);
+      return { text: 'We are open till eight.', toolCalls: [], ms: 500, tail: 'We are open till eight.' };
+    },
+  };
+  const bridge = new CallBridge({
+    ws, agent: agentFixture({ greeting: 'Hi.', disclosure: 'AI.' }),
+    businessName: 'Clinic', stt, tts, llm,
+    logger: { info() {}, error() {}, warn() {} },
+  });
+  bridge.start();
+  startCall(ws);
+  await tick(500);
+
+  const before = tts.calls.length;
+  stt.emit('final', { text: 'eppudu open', lang: 'te-IN' });
+  sendMedia(ws, speechFrame(), 30);
+  sendMedia(ws, silenceFrame(), 45);                   // closes the turn, model starts
+
+  await tick(100);
+  sendMedia(ws, speechFrame(), 20);                    // caller talks into the pause
+  await tick(700);
+
+  assert.ok(tts.calls.slice(before).some((c) => c.text.includes('open till eight')),
+    'the reply was abandoned because the pause before it was treated as the agent speaking');
 });

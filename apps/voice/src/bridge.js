@@ -11,6 +11,7 @@
 
 const { EventEmitter } = require('node:events');
 const audio = require('../../../packages/core/src/audio');
+const { splitForSpeech } = require('../../../packages/core/src/voice/speech');
 const { TurnDetector } = require('../../../packages/core/src/voice/turn');
 const { buildSystemPrompt } = require('./providers/llm');
 
@@ -51,6 +52,8 @@ class CallBridge extends EventEmitter {
     this.agentSpeaking = false;
     this.thinking = false;
     this.closingTurn = false;
+    this.speakGen = 0;
+    this.committed = false;
     this.abort = null;
 
     this.streamId = null;
@@ -126,12 +129,22 @@ class CallBridge extends EventEmitter {
     this.stt.write(audio.carrierFrameToModelPcm(mulawFrame));
 
     const energy = audio.frameEnergy(mulawFrame);
+    // Speech after a commit is audio the transcriber has not been asked to
+    // finalise yet, so the turn cannot close without another flush.
+    if (energy >= this.detector.opts.speechThreshold) this.committed = false;
     this.detector.setAgentSpeaking(this.agentSpeaking);
     const event = this.detector.push({ energy, durationMs: FRAME_MS });
 
     if (event === 'barge_in') {
       this.log.info('[turn] caller interrupted');
       this.stopSpeaking();
+    } else if (event === 'preflush') {
+      // The caller has probably stopped. Commit what they said so the
+      // transcriber's round trip happens inside the hangover rather than being
+      // added to it. Nothing is said on the strength of this: if they carry on,
+      // the rest is transcribed as a further segment and appended.
+      this.stt.flush();
+      this.committed = true;
     } else if (event === 'end_of_turn') {
       this.endTurn();
     }
@@ -154,7 +167,10 @@ class CallBridge extends EventEmitter {
     if (this.thinking || this.ended || this.closingTurn) return;
     this.closingTurn = true;
     try {
-      this.stt.flush();
+      // The audio was already committed during the hangover, unless the caller
+      // never paused at all, in which case this is the only flush there is.
+      if (!this.committed) this.stt.flush();
+      this.committed = false;
       if (!this.pendingCallerText.trim()) await this.waitForFinal(FINAL_WAIT_MS);
       await this.respond();
     } finally {
@@ -196,21 +212,39 @@ class CallBridge extends EventEmitter {
     this.pushMessage({ role: 'user', content: said });
 
     this.abort = new AbortController();
+    // The utterance is opened before the model is asked, so the first finished
+    // sentence can go to speech synthesis while the model is still writing the
+    // rest. Waiting for the whole reply puts the model's full generation time
+    // in front of every word the caller hears, and the model is the longest
+    // step in the turn.
+    const turn = this.beginSpeech('agent');
     try {
-      const out = await this.llm.reply({ messages: this.messages, signal: this.abort.signal });
+      const out = await this.llm.reply({
+        messages: this.messages,
+        signal: this.abort.signal,
+        onSentence: (sentence) => turn.say(sentence),
+      });
       if (this.ended) return;
 
-      if (out.toolCalls.length > 0) {
-        await this.runTools(out.toolCalls);
-      }
-      if (out.text) {
-        this.pushMessage({ role: 'assistant', content: out.text });
-        await this.speak(out.text, 'agent', out.ms);
-      }
+      // Whatever the model wrote that never came through as a finished
+      // sentence: the last sentence has no trailing space to close it, and a
+      // provider that does not stream reports the whole reply here. A provider
+      // that reports no tail at all never called onSentence, so the reply is
+      // still entirely unsaid — treating that as "nothing left" would answer
+      // the caller with silence.
+      const tail = out.tail === undefined ? out.text : out.tail;
+      if (tail) for (const part of splitForSpeech(tail)) turn.say(part);
+      if (out.text) this.pushMessage({ role: 'assistant', content: out.text });
+      await turn.done({ text: out.text, llmMs: out.ms });
+
+      // Tools run after the speech is queued, so a caller hears "let me put
+      // you through" before the transfer takes the line.
+      if (out.toolCalls.length > 0) await this.runTools(out.toolCalls);
     } catch (err) {
       if (err.name === 'AbortError') return;
       this.log.error('[llm]', err.message);
       // Never leave the caller in silence on a model failure.
+      await turn.done({});
       await this.speak('Sorry, I did not catch that. Could you say it once more?', 'agent');
     } finally {
       this.thinking = false;
@@ -246,41 +280,91 @@ class CallBridge extends EventEmitter {
 
   // ---------------------------------------------------------------- audio out
 
+  /**
+   * Open an utterance. Sentences handed to `say` are synthesised and sent in
+   * the order given, each as soon as it is ready, so the caller starts hearing
+   * the answer while the rest of it is still being produced. `done` closes the
+   * utterance and holds the floor for as long as the audio actually runs.
+   *
+   * A barge-in bumps `speakGen`, which abandons every sentence of this
+   * utterance that has not been sent yet.
+   */
+  beginSpeech(speaker = 'agent') {
+    const gen = ++this.speakGen;
+    const st = { firstSentAt: null, spokenMs: 0, ttsMs: 0, said: [], chain: Promise.resolve() };
+
+    const sendOne = async (part) => {
+      if (this.ended || gen !== this.speakGen || !part) return;
+      // The floor is claimed here rather than when the utterance is opened,
+      // because an utterance is now opened before the model has written
+      // anything. Holding it through the model's thinking time would read a
+      // caller who talks over the pause as interrupting, and cancel the reply
+      // they were about to get.
+      this.agentSpeaking = true;
+      this.detector.setAgentSpeaking(true);
+      try {
+        const { pcm, sampleRate, ms } = await this.tts.synthesize({
+          text: part,
+          language: this.detectedLang,
+          speaker: this.agent.voice_id,
+          tier: this.agent.voice_tier,
+        });
+        if (this.ended || gen !== this.speakGen) return;
+        st.ttsMs += ms;
+        st.spokenMs += Math.round(((pcm.length / 2) / sampleRate) * 1000);
+        if (st.firstSentAt === null) st.firstSentAt = Date.now();
+        st.said.push(part);
+        this.sendAudio(audio.modelPcmToCarrierFrame(pcm, sampleRate));
+      } catch (err) {
+        this.log.error('[tts]', err.message);
+      }
+    };
+
+    return {
+      gen,
+      /** Queue a sentence. Returns when that sentence has been sent. */
+      say: (part) => {
+        st.chain = st.chain.then(() => sendOne(part));
+        return st.chain;
+      },
+      done: async ({ text = '', llmMs = null } = {}) => {
+        await st.chain;
+        if (gen !== this.speakGen) return;             // interrupted
+        if (st.firstSentAt === null && !text) return;  // nothing to say, floor never taken
+        const spoken = text || st.said.join(' ');
+
+        let holdMs;
+        if (st.firstSentAt !== null) {
+          // Hold the floor until the audio handed over has actually finished
+          // playing. It started playing when the first sentence went out, so
+          // the time left is measured from there, not from now. Guessing long
+          // is not the safe direction: a caller who waits politely for the
+          // agent to stop is then still inside its speaking window, so their
+          // reply is read as an interruption and their turn is thrown away.
+          holdMs = Math.max(400, st.firstSentAt + st.spokenMs - Date.now());
+        } else {
+          // Nothing was synthesised, so there is no audio to measure.
+          // Characters per second is a poor stand-in for duration: it is
+          // calibrated on Latin script, and an abugida packs a whole syllable
+          // into one character, so it over-counts Telugu, Hindi and Tamil.
+          holdMs = Math.max(400, Math.round((spoken.length / 14) * 1000));
+        }
+
+        if (spoken) this.record(speaker, spoken, this.detectedLang, { llmMs, ttsMs: st.ttsMs });
+        setTimeout(() => {
+          if (gen !== this.speakGen) return;           // a newer utterance owns the floor
+          this.agentSpeaking = false;
+          this.detector.setAgentSpeaking(false);
+        }, holdMs);
+      },
+    };
+  }
+
   async speak(text, speaker = 'agent', llmMs = null) {
     if (this.ended || !text) return;
-    this.agentSpeaking = true;
-    this.detector.setAgentSpeaking(true);
-
-    // Only reached when speech synthesis fails and there is no audio to
-    // measure. Characters per second is a poor stand-in for duration: it is
-    // calibrated on Latin script, and an abugida packs a whole syllable into
-    // one character, so it over-counts Telugu, Hindi and Tamil badly.
-    let holdMs = Math.max(400, Math.round((text.length / 14) * 1000));
-
-    try {
-      const { pcm, sampleRate, ms } = await this.tts.synthesize({
-        text,
-        language: this.detectedLang,
-        speaker: this.agent.voice_id,
-        tier: this.agent.voice_tier,
-      });
-      if (this.ended) return;
-      // Hold the floor for exactly as long as the audio just handed to the
-      // carrier. Guessing long is not the safe direction: a caller who waits
-      // politely for the agent to stop is then still inside its speaking
-      // window, so their reply is read as an interruption and their turn is
-      // thrown away. They answer a question and the agent never responds.
-      holdMs = Math.max(400, Math.round(((pcm.length / 2) / sampleRate) * 1000));
-      this.sendAudio(audio.modelPcmToCarrierFrame(pcm, sampleRate));
-      this.record(speaker, text, this.detectedLang, { llmMs, ttsMs: ms });
-    } catch (err) {
-      this.log.error('[tts]', err.message);
-    } finally {
-      setTimeout(() => {
-        this.agentSpeaking = false;
-        this.detector.setAgentSpeaking(false);
-      }, holdMs);
-    }
+    const turn = this.beginSpeech(speaker);
+    for (const part of splitForSpeech(text)) turn.say(part);
+    await turn.done({ text, llmMs });
   }
 
   sendAudio(mulawBuf) {
@@ -297,6 +381,8 @@ class CallBridge extends EventEmitter {
 
   stopSpeaking() {
     if (this.abort) this.abort.abort();
+    // Chunks still being synthesised belong to the utterance being interrupted.
+    this.speakGen++;
     this.agentSpeaking = false;
     this.detector.setAgentSpeaking(false);
     if (this.ws.readyState === 1) {

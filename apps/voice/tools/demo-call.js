@@ -19,6 +19,20 @@ const { spawn } = require('node:child_process');
 const audio = require('../../../packages/core/src/audio');
 
 const FRAME_MS = 20;
+
+// What the real vendors cost, so the pipeline's own shape is measured against
+// something lifelike rather than against stand-ins that answer instantly.
+// Override to explore: STT_MS=200 LLM_MS=600 node apps/voice/tools/demo-call.js
+const VENDOR = {
+  sttFinalMs: Number(process.env.STT_MS || 120),   // flush -> final transcript
+  llmMs:      Number(process.env.LLM_MS || 450),   // request -> full completion
+  ttsMsPerChar: Number(process.env.TTS_MS_PER_CHAR || 6),  // synthesis cost
+  ttsFloorMs: Number(process.env.TTS_FLOOR_MS || 180),
+  // A model does not produce its reply all at once: it spends a while before
+  // the first token (prefill), then emits the rest at a fairly steady rate.
+  // Where that boundary falls decides how much a streamed reply can win.
+  llmTtftFraction: Number(process.env.LLM_TTFT_FRACTION || 0.3),
+};
 const FRAME_SAMPLES = (8000 * FRAME_MS) / 1000;   // 160
 
 // What the caller says, in order. The fake transcriber hands these back as the
@@ -53,17 +67,35 @@ const listen = (srv) => new Promise((r) => srv.listen(0, '127.0.0.1', () => r(sr
 function startStt() {
   const srv = http.createServer();
   const wss = new WebSocketServer({ server: srv });
-  const state = { turn: 0, pcmBytes: 0, sawKey: false };
+  const state = { turn: 0, pcmBytes: 0, sawKey: false, flushes: 0, speechPending: false };
   wss.on('connection', (ws, req) => {
     state.sawKey = Boolean(req.headers['api-subscription-key']);
     state.query = req.url;
     ws.on('message', (raw, isBinary) => {
-      if (isBinary) { state.pcmBytes += raw.length; return; }
+      if (isBinary) {
+        state.pcmBytes += raw.length;
+        // A transcriber finalises words, not bytes. Silence carries no words,
+        // so a flush behind nothing but silence has nothing to answer with.
+        const pcm = new Int16Array(raw.buffer, raw.byteOffset, Math.floor(raw.length / 2));
+        let sum = 0;
+        for (let i = 0; i < pcm.length; i++) sum += (pcm[i] / 32768) ** 2;
+        if (pcm.length && Math.sqrt(sum / pcm.length) >= 0.02) state.speechPending = true;
+        return;
+      }
       let m; try { m = JSON.parse(raw.toString()); } catch { return; }
       if (m.event === 'flush') {
+        // A real transcriber finalises the audio it has buffered. Audio already
+        // committed by an earlier flush is gone, so a flush with nothing new
+        // behind it has nothing to answer with.
+        state.flushes++;
+        if (!state.speechPending) return;
+        state.speechPending = false;
         const t = CALLER_TURNS[state.turn++];
         if (!t) return;
-        ws.send(JSON.stringify({ data: { transcript: t.text, language_code: t.lang, is_final: true } }));
+        setTimeout(() => {
+          if (ws.readyState !== 1) return;
+          ws.send(JSON.stringify({ data: { transcript: t.text, language_code: t.lang, is_final: true } }));
+        }, VENDOR.sttFinalMs);
       }
     });
   });
@@ -78,15 +110,19 @@ function startTts() {
     req.on('data', (c) => { body += c; });
     req.on('end', () => {
       const { text, target_language_code: lang } = JSON.parse(body || '{}');
-      state.calls.push({ text, lang, key: req.headers['api-subscription-key'] });
+      state.calls.push({ text, lang, at: Date.now(), key: req.headers['api-subscription-key'] });
       // Roughly speech-paced, but shortened so a scripted call runs in seconds.
       const samples = Math.round(16000 * Math.max(0.4, text.length * 0.03));
       const pcm = Buffer.alloc(samples * 2);
       for (let i = 0; i < samples; i++) {
         pcm.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 220 * i) / 16000) * 8000), i * 2);
       }
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ audios: [wav(pcm, 16000).toString('base64')] }));
+      // Synthesis takes longer for more text, as it does live.
+      const cost = Math.max(VENDOR.ttsFloorMs, Math.round(text.length * VENDOR.ttsMsPerChar));
+      setTimeout(() => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ audios: [wav(pcm, 16000).toString('base64')] }));
+      }, cost);
     });
   });
   return listen(srv).then((port) => ({ port, state }));
@@ -94,20 +130,55 @@ function startTts() {
 
 /** The conversation model, OpenAI chat-completions shaped. */
 function startLlm() {
-  const state = { turn: 0, requests: [] };
+  const state = { turn: 0, requests: [], streamed: 0 };
   const srv = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => { body += c; });
-    req.on('end', () => {
+    req.on('end', async () => {
       const parsed = JSON.parse(body || '{}');
       state.requests.push(parsed);
       const reply = AGENT_TURNS[state.turn++] || { content: 'సరే.' };
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', ...reply } }] }));
+
+      if (!parsed.stream) {
+        setTimeout(() => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', ...reply } }] }));
+        }, VENDOR.llmMs);
+        return;
+      }
+
+      // Stream it the way an OpenAI-shaped endpoint does: time to first token,
+      // then word-sized deltas paced over the rest of the budget.
+      state.streamed++;
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+      });
+      const send = (delta) => res.write(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`);
+
+      const text = reply.content || '';
+      const words = text.match(/\S+\s*/g) || [];
+      const ttft = VENDOR.llmMs * VENDOR.llmTtftFraction;
+      const perChar = text.length ? (VENDOR.llmMs - ttft) / text.length : 0;
+
+      await sleep(ttft);
+      for (const w of words) {
+        if (res.writableEnded) return;
+        send({ content: w });
+        await sleep(perChar * w.length);
+      }
+      // A tool call is only usable once whole, so it arrives at the end.
+      for (const [index, tc] of (reply.tool_calls || []).entries()) {
+        send({ tool_calls: [{ index, id: tc.id, type: 'function', function: tc.function }] });
+      }
+      res.write('data: [DONE]\n\n');
+      res.end();
     });
   });
   return listen(srv).then((port) => ({ port, state }));
 }
+
 
 function wav(pcm, rate) {
   const h = Buffer.alloc(44);
@@ -131,11 +202,19 @@ function frame(kind) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// How fast the caller's audio is fed in. The bridge measures time by frame
+// count, so a fast feed exercises the same logic in less wall-clock time — but
+// it also compresses the silence the agent is meant to be working during, which
+// hides any overlap the pipeline achieves. REALTIME=1 feeds at the rate a
+// carrier does, which is the only way to measure what a caller would feel.
+const REALTIME = process.env.REALTIME === '1';
+const FEED_MS = REALTIME ? FRAME_MS : 2;
+
 async function send(ws, kind, ms) {
   for (let t = 0; t < ms; t += FRAME_MS) {
     if (ws.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify({ event: 'media', media: { payload: frame(kind).toString('base64') } }));
-    await sleep(2);   // faster than real time; the bridge measures by frame count
+    await sleep(FEED_MS);
   }
 }
 
@@ -171,10 +250,15 @@ async function send(ws, kind, ms) {
   const ws = new WebSocket(url);
   const out = { playAudio: 0, clearAudio: 0, bytes: 0, firstAt: null, utterances: [] };
   const t0 = Date.now();
-  // Utterances the script has not consumed yet. A one-shot waiter would drop
-  // any reply that arrives before the script starts listening for it, and then
-  // report a working call as silent.
-  const pending = [];
+  const latencies = [];
+  // When the carrier would finish playing everything handed to it so far. The
+  // agent sends a reply a sentence at a time, so an utterance is a run of
+  // frames, not one: each is queued behind whatever is still playing.
+  let playbackEnd = 0;
+  // Arrival time of every frame, in order. A turn's reply is the first frame
+  // after the caller stopped talking, which needs the index, not a queue: a
+  // queue cannot tell a new reply from a later sentence of the previous one.
+  const frameAt = [];
 
   ws.on('message', (raw) => {
     const m = JSON.parse(raw.toString());
@@ -186,9 +270,11 @@ async function send(ws, kind, ms) {
       const ms = Math.round(bytes / 8);
       out.utterances.push({ at: Date.now() - t0, ms });
       if (!out.firstAt) out.firstAt = Date.now();
-      pending.push({ bytes, ms });
+      frameAt.push(Date.now());
+      playbackEnd = Math.max(playbackEnd, Date.now()) + ms;
     } else if (m.event === 'clearAudio') {
       out.clearAudio++;
+      playbackEnd = Date.now();     // the carrier drops what it had buffered
     }
   });
 
@@ -203,9 +289,13 @@ async function send(ws, kind, ms) {
     }
   }
 
-  /** Take the next agent utterance, waiting for one if none is queued yet. */
-  const agentSpeaks = (timeoutMs = 5000) =>
-    until(() => (pending.length ? pending.shift() : null), timeoutMs);
+  /**
+   * Wait for the frame at `index` and report when it arrived. Indexing by
+   * arrival order is what makes a reply distinguishable from a trailing
+   * sentence of the utterance before it.
+   */
+  const frameArrival = async (index, timeoutMs = 5000) =>
+    (await until(() => (frameAt.length > index ? frameAt[index] : null), timeoutMs));
 
   await new Promise((r, j) => { ws.on('open', r); ws.on('error', j); });
   log('ws', 'connected to /stream');
@@ -213,16 +303,18 @@ async function send(ws, kind, ms) {
   ws.send(JSON.stringify({ event: 'start', start: { streamId: 'demo-stream-1', callId: 'demo-call-1' } }));
   log('->', 'start');
 
-  const greeting = await agentSpeaks();
-  log('<-', `greeting: ${greeting.ms}ms of mu-law, ${greeting.bytes} bytes, ${out.firstAt - t0}ms after start`);
+  await frameArrival(0);
+  log('<-', `greeting starts ${out.firstAt - t0}ms after start`);
 
-  // The agent hands the carrier a whole utterance at once, so it is "speaking"
-  // until that audio would have finished playing. A caller who talks before
-  // then is interrupting, whether they meant to or not.
-  let speakingUntil = Date.now() + greeting.ms;
+  // A caller who talks before the queued audio has played out is interrupting,
+  // whether they meant to or not. Re-read playbackEnd as it moves: later
+  // sentences of the same reply arrive while the earlier ones are playing.
   const waitForSilence = async () => {
-    const left = speakingUntil - Date.now();
-    if (left > 0) await sleep(left);
+    for (;;) {
+      const left = playbackEnd - Date.now();
+      if (left <= 0) return;
+      await sleep(left);
+    }
   };
 
   for (let i = 0; i < CALLER_TURNS.length; i++) {
@@ -230,7 +322,7 @@ async function send(ws, kind, ms) {
 
     if (i === 1) {
       // Deliberately talk over the agent, while its audio is still playing.
-      const left = speakingUntil - Date.now();
+      const left = playbackEnd - Date.now();
       log('->', `caller cuts in with ${Math.max(0, left)}ms of the agent's reply still to play`);
       const clears = out.clearAudio;
       await send(ws, 'speech', 400);
@@ -244,12 +336,17 @@ async function send(ws, kind, ms) {
     }
 
     await send(ws, 'speech', 600);
+    // The clock the caller actually feels starts the moment they stop talking.
+    // Everything the agent has sent by now belongs to an earlier utterance.
+    const stoppedTalkingAt = Date.now();
+    const seen = frameAt.length;
     await send(ws, 'silence', 900);
 
-    const reply = await agentSpeaks();
-    if (reply) {
-      speakingUntil = Date.now() + reply.ms;
-      log('<-', `agent replies with ${reply.ms}ms of audio`);
+    const arrivedAt = await frameArrival(seen);
+    if (arrivedAt) {
+      const waited = arrivedAt - stoppedTalkingAt;
+      latencies.push(waited);
+      log('<-', `agent starts replying after ${waited}ms of silence from the caller's point of view`);
     } else {
       log('<-', 'no reply before timeout');
     }
@@ -276,6 +373,23 @@ async function send(ws, kind, ms) {
   }
   log('carrier', `${out.playAudio} playAudio frames, ${out.clearAudio} clearAudio`);
   log('timing', `first audio to caller ${out.firstAt - t0}ms after start`);
+  if (latencies.length) {
+    const sorted = [...latencies].sort((a, b) => a - b);
+    const mean = Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length);
+    log('latency', `caller waits: ${latencies.map((n) => n + 'ms').join(', ')}`);
+    log('latency', `mean ${mean}ms, worst ${sorted[sorted.length - 1]}ms`);
+    if (REALTIME) {
+      log('budget', 'audio fed at carrier rate, so this is what a caller feels, '
+        + 'hangover included');
+    } else {
+      // Frames are fed 10x faster than real time, so the hangover elapses in a
+      // tenth of its real length and the work meant to overlap it cannot. This
+      // number is the pipeline, not the wait. REALTIME=1 measures the wait.
+      log('budget', `pipeline only, with the hangover compressed 10x. `
+        + `Run with REALTIME=1 for what a caller feels.`);
+    }
+    log('budget', `vendors account for ${VENDOR.sttFinalMs}ms stt + ${VENDOR.llmMs}ms model + tts`);
+  }
   console.log('\n  server said:');
   for (const l of serverLines) console.log(`    ${l}`);
   process.exit(0);

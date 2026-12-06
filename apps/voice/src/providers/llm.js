@@ -5,6 +5,8 @@
 
 const DEFAULT_ENDPOINT = process.env.LLM_ENDPOINT || 'https://api.openai.com/v1/chat/completions';
 
+const { takeCompleteSentences } = require('../../../../packages/core/src/voice/speech');
+
 // Tools the agent can call. Booking is the whole point of a clinic agent, so it
 // is a real function call rather than something parsed out of free text.
 const TOOLS = [
@@ -80,10 +82,23 @@ class ConversationModel {
   }
 
   /**
-   * @returns {Promise<{text:string, toolCalls:Array, ms:number}>}
+   * Ask for a reply.
+   *
+   * With `onSentence` the response is streamed and each complete sentence is
+   * handed over the moment the model finishes it, so speech synthesis can
+   * start before the model has written the rest. The model is the longest step
+   * in a turn, so this is the difference between the caller waiting for the
+   * whole reply and waiting for its first sentence.
+   *
+   * @param {{messages:Array, signal?:AbortSignal, maxTokens?:number,
+   *          onSentence?:(s:string)=>void}} opts
+   * @returns {Promise<{text:string, toolCalls:Array, ms:number, tail:string}>}
+   *          `tail` is the part of `text` that was never handed to
+   *          `onSentence` — everything, when not streaming.
    */
-  async reply({ messages, signal, maxTokens = 120 }) {
+  async reply({ messages, signal, maxTokens = 120, onSentence = null }) {
     const started = Date.now();
+    const stream = typeof onSentence === 'function';
     const res = await this.fetch(this.endpoint, {
       method: 'POST',
       headers: {
@@ -96,6 +111,7 @@ class ConversationModel {
         tools: TOOLS,
         max_tokens: maxTokens,
         temperature: 0.3,
+        ...(stream ? { stream: true } : {}),
       }),
       signal,
     });
@@ -104,14 +120,65 @@ class ConversationModel {
       const body = await res.text().catch(() => '');
       throw new Error(`LLM ${res.status}: ${body.slice(0, 300)}`);
     }
-    const json = await res.json();
-    const choice = json.choices && json.choices[0];
-    const msg = (choice && choice.message) || {};
-    return {
-      text: (msg.content || '').trim(),
-      toolCalls: msg.tool_calls || [],
-      ms: Date.now() - started,
-    };
+
+    if (!stream) {
+      const json = await res.json();
+      const msg = (json.choices && json.choices[0] && json.choices[0].message) || {};
+      const text = (msg.content || '').trim();
+      return { text, toolCalls: msg.tool_calls || [], ms: Date.now() - started, tail: text };
+    }
+    return { ...(await this.#consume(res, onSentence)), ms: Date.now() - started };
+  }
+
+  /**
+   * Read a server-sent-event stream, emitting each finished sentence as it
+   * lands. Tool calls arrive in fragments keyed by index and are only usable
+   * once whole, so they are assembled and returned rather than streamed.
+   */
+  async #consume(res, onSentence) {
+    let buffered = '';          // text received but not yet a whole sentence
+    let full = '';              // everything the model wrote
+    let frame = '';             // partial SSE frame across chunk boundaries
+    const tools = [];
+
+    const decoder = new TextDecoder();
+    for await (const chunk of res.body) {
+      frame += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+      const parts = frame.split('\n\n');
+      frame = parts.pop();                        // keep the incomplete tail
+
+      for (const part of parts) {
+        for (const line of part.split('\n')) {
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+
+          let delta;
+          try {
+            delta = JSON.parse(payload).choices[0].delta;
+          } catch {
+            continue;                             // a keep-alive or a frame we do not need
+          }
+          if (!delta) continue;
+
+          if (delta.content) {
+            full += delta.content;
+            buffered += delta.content;
+            const { sentences, rest } = takeCompleteSentences(buffered);
+            buffered = rest;
+            for (const sentence of sentences) onSentence(sentence);
+          }
+          for (const tc of delta.tool_calls || []) {
+            const slot = (tools[tc.index] ||= { id: '', type: 'function', function: { name: '', arguments: '' } });
+            if (tc.id) slot.id = tc.id;
+            if (tc.function && tc.function.name) slot.function.name = tc.function.name;
+            if (tc.function && tc.function.arguments) slot.function.arguments += tc.function.arguments;
+          }
+        }
+      }
+    }
+
+    return { text: full.trim(), toolCalls: tools.filter(Boolean), tail: buffered.trim() };
   }
 }
 

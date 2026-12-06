@@ -7,10 +7,18 @@
 //     say "hello?" and the call collapses. The default sits in between.
 //  2. Barge-in: if the caller starts talking while the agent is speaking, stop
 //     sending audio immediately and clear what the carrier has buffered.
+//
+// It also marks the point where the caller has probably stopped but the
+// hangover has not run out. Committing the audio to the transcriber there puts
+// its round trip inside the hangover instead of after it, which is time the
+// caller would otherwise spend waiting in silence. It is only a guess, so
+// nothing is said on it; if the caller carries on, the next pause marks it
+// again and the words are transcribed as a further segment.
 
 const DEFAULTS = Object.freeze({
   speechThreshold: 0.02,       // RMS above this counts as speech
   silenceHangoverMs: 700,      // silence before end-of-turn
+  preflushMs: 300,             // silence before committing audio to the transcriber
   minSpeechMs: 180,            // ignore clicks and line noise
   bargeInSpeechMs: 240,        // sustained speech needed to interrupt the agent
   maxTurnMs: 30000,            // force a turn if someone never stops
@@ -28,6 +36,7 @@ class TurnDetector {
     this.turnMs = 0;
     this.inSpeech = false;
     this.agentSpeaking = false;
+    this.preflushed = false;
   }
 
   /**
@@ -48,6 +57,7 @@ class TurnDetector {
    * Feed one frame. Returns one of:
    *   null           nothing to do
    *   'barge_in'     caller interrupted the agent; stop playback now
+   *   'preflush'     caller has probably stopped; commit the audio so far
    *   'end_of_turn'  caller finished; run the model
    */
   push({ energy, durationMs }) {
@@ -70,6 +80,9 @@ class TurnDetector {
     if (isSpeech) {
       this.speechMs += durationMs;
       this.silenceMs = 0;
+      // Speech after a commit means more words are coming, so the next pause
+      // has to commit again.
+      this.preflushed = false;
       if (this.speechMs >= o.minSpeechMs) this.inSpeech = true;
     } else if (this.inSpeech) {
       this.silenceMs += durationMs;
@@ -77,6 +90,11 @@ class TurnDetector {
         const had = this.speechMs >= o.minSpeechMs;
         this.reset();
         return had ? 'end_of_turn' : null;
+      }
+      if (!this.preflushed && this.silenceMs >= o.preflushMs
+          && this.speechMs >= o.minSpeechMs) {
+        this.preflushed = true;
+        return 'preflush';
       }
     }
 

@@ -35,12 +35,12 @@ apps/web/              storefront, dashboard, Razorpay webhook (no build step)
 ```bash
 cp .env.example .env          # fill in the keys
 npm install
-npm test                      # 119 tests, no network, keys or database needed
+npm test                      # 138 tests, no network, keys or database needed
 
 npm run db:load               # schema + migrations
 
 # The wallet is enforced in SQL, so those invariants are tested against a real
-# server. With a database pointed at, the same command runs 153.
+# server. With a database pointed at, the same command runs 170.
 TEST_DATABASE_URL="$DATABASE_URL" npm test
 npm run db:verify             # the same invariants, straight through psql
 
@@ -147,6 +147,43 @@ on its energy.
 It prints one line per turn, then what each vendor actually received. Three bugs
 came out of running it that no unit test had caught, all of them in the gap
 between components rather than inside one.
+
+By default it feeds the caller's audio 10x faster than real time, which measures
+the pipeline but compresses the silence the agent is meant to be working during.
+`REALTIME=1` feeds at the rate a carrier does, which is the only setting that
+measures what a caller actually waits.
+
+## How long a caller waits
+
+Measured from the caller's last word to the first audio back, with vendor
+latencies set to lifelike values (`STT_MS=120 LLM_MS=450`):
+
+```bash
+REALTIME=1 node apps/voice/tools/demo-call.js    # mean 1161ms, worst 1414ms
+```
+
+It was 1507ms before three changes, each of which removes a wait rather than
+making a step faster. Nothing in the pipeline is quicker than it was; less of it
+happens in series.
+
+- **The reply is spoken a sentence at a time** (`bridge.js`, `beginSpeech`).
+  Synthesis of the second sentence happens while the first is playing, so only
+  the first one is on the critical path.
+- **The model is streamed** (`providers/llm.js`). Each finished sentence goes to
+  synthesis as it lands, so the caller stops waiting for the whole reply to be
+  written. This is the largest of the three, because the model is the longest
+  step in a turn.
+- **The transcript is committed during the hangover, not after it**
+  (`turn.js`, `preflush`). After 300ms of silence the audio is sent to be
+  finalised; the transcriber's round trip then happens inside the 700ms the
+  agent is waiting anyway. Nothing is said on the strength of it, so a caller
+  who was only pausing is not cut off.
+
+A single-sentence reply still pays the full model time — there is nothing to
+start early — so the worst case moves far less than the mean. After these
+changes the 700ms hangover is the largest remaining term, and it is a judgement
+about people rather than an engineering cost: `silenceHangoverMs` and
+`preflushMs` in `turn.js` are where to trade one against the other.
 
 ## The money path
 
