@@ -303,3 +303,42 @@ test('an empty body is treated as empty, not as a parse error', async () => {
   const body = await res.json();
   assert.ok(!/bad request/i.test(body.error), `expected a validation message, got ${body.error}`);
 });
+
+// ------------------------------------------------------------------ "today"
+
+test('"today" is cut on the customer clock, not the server\'s', async () => {
+  // Sign in to get a workspace.
+  await post('/api/auth/otp/send', { phone: PHONE });
+  const signin = await post('/api/auth/otp/verify', { phone: PHONE, code: codeFromLog() });
+  const sid = signin.headers.get('set-cookie').split(';')[0];
+  const { rows: [{ workspace_id: ws }] } = await pool.query(
+    'SELECT workspace_id FROM app_user WHERE phone_e164=$1', [E164]);
+
+  // One call just after midnight in India, one just before. On a UTC server
+  // these straddle nothing interesting; in Asia/Kolkata they straddle the day.
+  await pool.query(
+    `INSERT INTO call (workspace_id, from_e164, to_e164, direction, status, voice_tier,
+                       outcome, created_at)
+     VALUES
+      ($1,'+919000000001','+918000000000','inbound','completed','boost','booked',
+        (date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata')
+          + interval '30 min'),
+      ($1,'+919000000002','+918000000000','inbound','completed','boost','booked',
+        (date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata')
+          - interval '30 min')`,
+    [ws]);
+
+  const res = await fetch(`${base}/dashboard`, { headers: { cookie: sid } });
+  const html = await res.text();
+  const today = html.match(/<b>(\d+)<\/b><span>Calls today/);
+  assert.ok(today, 'the dashboard should show a calls-today figure');
+  assert.strictEqual(today[1], '1',
+    'only the call after Indian midnight counts as today');
+
+  // And prove the boundary is actually the Indian one, not the server's.
+  const { rows } = await pool.query(
+    `SELECT (date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata')
+              <> current_date::timestamptz AS boundaries_differ`);
+  assert.strictEqual(rows[0].boundaries_differ, true,
+    'this test is only meaningful while the server clock is not Indian midnight');
+});

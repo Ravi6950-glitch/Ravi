@@ -143,11 +143,17 @@ async function loadDashboard(workspaceId) {
     pool.query(
       `SELECT created_at, from_e164, detected_lang, outcome, status, answered_seconds, billed_paise
          FROM call WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 50`, [workspaceId]),
+    // "Today" has to be cut on the customer's clock. `current_date` is the
+    // server's, so on a UTC host the day rolls at 05:30 IST and an Indian
+    // business loses its early-morning calls out of the count.
     pool.query(
       `SELECT count(*)::int AS total,
               count(*) FILTER (WHERE outcome = 'booked')::int  AS booked,
               count(*) FILTER (WHERE outcome = 'handoff')::int AS handoff
-         FROM call WHERE workspace_id = $1 AND created_at >= current_date`, [workspaceId]),
+         FROM call
+        WHERE workspace_id = $1
+          AND created_at >= (date_trunc('day', now() AT TIME ZONE $2) AT TIME ZONE $2)`,
+      [workspaceId, brand.timezone]),
   ]);
   return {
     balancePaise: w[0] ? Number(w[0].balance_paise) : 0,

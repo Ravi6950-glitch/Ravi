@@ -18,6 +18,13 @@ module.exports = {
   address: process.env.BRAND_ADDRESS || 'YOUR REGISTERED ADDRESS, Hyderabad, Telangana, India',
   gstin: process.env.BRAND_GSTIN || '',
 
+  // The clock the customer lives in. Every "today" in the product is cut on
+  // this zone, not on the server's. India is UTC+5:30, so a server running in
+  // UTC rolls its date at 05:30 IST: a clinic opening its dashboard at 7am
+  // would be shown a count that silently dropped the calls it took before
+  // dawn. An IANA zone name, resolved by Postgres, so DST is not our problem.
+  timezone: process.env.BRAND_TIMEZONE || 'Asia/Kolkata',
+
   colors: {
     accent: process.env.BRAND_ACCENT || '#0f766e',
     accentDark: process.env.BRAND_ACCENT_DARK || '#2dd4bf',

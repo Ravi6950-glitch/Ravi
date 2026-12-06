@@ -40,7 +40,7 @@ npm test                      # 113 tests, no network, keys or database needed
 npm run db:load               # schema + migrations
 
 # The wallet is enforced in SQL, so those invariants are tested against a real
-# server. With a database pointed at, the same command runs 146.
+# server. With a database pointed at, the same command runs 147.
 TEST_DATABASE_URL="$DATABASE_URL" npm test
 npm run db:verify             # the same invariants, straight through psql
 

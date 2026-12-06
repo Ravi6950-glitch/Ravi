@@ -6,6 +6,16 @@ const brand = require('../../../brand.config');
 
 const rupees = (paise) => (paise / 100).toLocaleString('en-IN');
 
+// This renders on the server, so without an explicit zone it formats in the
+// container's clock — which is UTC in most hosting. The stat tiles above the
+// table already cut "today" on the customer's zone, so a UTC table would put
+// yesterday's date next to calls the tiles just counted as today.
+const callTime = (ts) => new Date(ts).toLocaleString('en-IN', {
+  timeZone: brand.timezone,
+  dateStyle: 'medium',
+  timeStyle: 'short',
+});
+
 const layout = ({ title, body, description = brand.tagline }) => `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -284,7 +294,7 @@ function dashboard({ balancePaise = 0, calls = [], stats = {} }) {
     <thead><tr><th>When</th><th>From</th><th>Language</th><th>Outcome</th>
       <th class="n">Answered</th><th class="n">Charged</th></tr></thead>
     <tbody>${calls.map((c) => `<tr>
-      <td>${new Date(c.created_at).toLocaleString('en-IN')}</td>
+      <td>${callTime(c.created_at)}</td>
       <td>${c.from_e164}</td>
       <td>${c.detected_lang || '&mdash;'}</td>
       <td><span class="pill ${c.outcome === 'booked' ? 'good' : c.outcome === 'handoff' ? 'warn' : ''}">${c.outcome || c.status}</span></td>
