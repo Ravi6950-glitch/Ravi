@@ -324,3 +324,154 @@ test('WAV header is stripped so playback has no click', () => {
   assert.deepStrictEqual(stripWavHeader(wav), data);
   function u32(n) { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; }
 });
+
+// ------------------------------------------------------- demo agent language
+
+test('the demo disclosure is spoken in the language of the call', () => {
+  const { buildDemoAgent } = require('../src/server.js');
+
+  const te = buildDemoAgent({ language: 'te-IN', businessName: 'Clinic' });
+  const hi = buildDemoAgent({ language: 'hi-IN', businessName: 'Clinic' });
+  const en = buildDemoAgent({ language: 'en-IN', businessName: 'Clinic' });
+
+  // The line a caller is least likely to follow must not be the one in a
+  // language they did not choose.
+  assert.ok(!/This call is handled/.test(te.disclosure), 'Telugu call got the English disclosure');
+  assert.ok(!/This call is handled/.test(hi.disclosure), 'Hindi call got the English disclosure');
+  assert.match(en.disclosure, /AI assistant/);
+
+  for (const a of [te, hi, en]) {
+    assert.ok(a.disclosure.length > 20, 'disclosure must actually say something');
+    assert.ok(/AI/i.test(a.disclosure), 'disclosure must name the AI');
+  }
+});
+
+test('an unsupported language falls back without losing the disclosure', () => {
+  const { buildDemoAgent } = require('../src/server.js');
+  const a = buildDemoAgent({ language: 'ta-IN', businessName: 'Clinic' });
+  assert.strictEqual(a.primary_lang, 'te-IN');
+  assert.ok(a.disclosure && /AI/i.test(a.disclosure));
+  assert.strictEqual(a.disclosure, buildDemoAgent({ language: 'te-IN', businessName: 'C' }).disclosure,
+    'the fallback language must bring its own disclosure, not English');
+});
+
+// ------------------------------------------------- how long the agent holds
+
+test('the floor is held for the audio length, not a guess from the text', async () => {
+  const ws = new FakeWs(), stt = new FakeStt(), llm = new FakeLlm();
+
+  // 10ms of audio for a long line. The character estimate would be ~10s, so if
+  // the bridge guesses from text the two numbers cannot be confused.
+  const tts = {
+    calls: [],
+    async synthesize({ text }) {
+      this.calls.push({ text });
+      const samples = new Int16Array(160);            // 160 / 16000 = 10ms
+      return { pcm: Buffer.from(samples.buffer), sampleRate: 16000, chars: text.length, ms: 1 };
+    },
+  };
+
+  const longLine = 'x'.repeat(140);                   // text.length / 14 => 10000ms
+  const bridge = new CallBridge({
+    ws, agent: agentFixture({ greeting: longLine, disclosure: 'Short.' }),
+    businessName: 'Clinic', stt, tts, llm,
+    logger: { info() {}, error() {}, warn() {} },
+  });
+  bridge.start();
+  ws.emit('message', JSON.stringify({ event: 'start', start: { streamId: 's', callId: 'c' } }));
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.strictEqual(bridge.agentSpeaking, true, 'should be speaking right after the greeting');
+
+  // Past the real audio length (plus the 400ms floor), well short of the
+  // character estimate.
+  await new Promise((r) => setTimeout(r, 550));
+  assert.strictEqual(bridge.agentSpeaking, false,
+    'still holding the floor long after the audio ended: a caller replying now is '
+    + 'misread as interrupting and their turn is discarded');
+});
+
+test('a caller who waits for the agent to finish is answered, not treated as an interruption', async () => {
+  const ws = new FakeWs(), stt = new FakeStt(), llm = new FakeLlm();
+  const tts = {
+    async synthesize({ text }) {
+      const samples = new Int16Array(160);            // 10ms
+      return { pcm: Buffer.from(samples.buffer), sampleRate: 16000, chars: text.length, ms: 1 };
+    },
+  };
+  const bridge = new CallBridge({
+    ws, agent: agentFixture({ greeting: 'x'.repeat(140) }), businessName: 'Clinic',
+    stt, tts, llm, logger: { info() {}, error() {}, warn() {} },
+  });
+  bridge.start();
+  ws.emit('message', JSON.stringify({ event: 'start', start: { streamId: 's', callId: 'c' } }));
+
+  // Wait out the agent, the way a polite caller does.
+  await new Promise((r) => setTimeout(r, 550));
+
+  const clearsBefore = ws.events('clearAudio').length;
+  // The transcript lands while the caller is still talking, as it does live;
+  // end-of-turn then has something to send.
+  stt.emit('final', { text: 'cleaning appointment kavali', lang: 'te-IN' });
+  sendMedia(ws, speechFrame(), 30);                   // 600ms of speech
+  sendMedia(ws, silenceFrame(), 45);                  // 900ms of silence
+  await new Promise((r) => setTimeout(r, 60));
+
+  assert.strictEqual(ws.events('clearAudio').length, clearsBefore,
+    'waiting for the agent to stop should not count as barging in');
+  assert.strictEqual(llm.calls.length, 1, 'the caller\'s turn should have reached the model');
+});
+
+test('a transcriber that only answers on flush still gets its first turn answered', async () => {
+  // endpointing=manual tells the transcriber we decide turn boundaries, so one
+  // that honours it emits its final in reply to the flush, not before it.
+  const ws = new FakeWs(), tts = new FakeTts(), llm = new FakeLlm();
+  const stt = new FakeStt();
+  stt.flush = function () {
+    this.flushes = (this.flushes || 0) + 1;
+    setTimeout(() => this.emit('final', { text: 'cleaning appointment kavali', lang: 'te-IN' }), 40);
+  };
+
+  const bridge = new CallBridge({
+    ws, agent: agentFixture(), businessName: 'Clinic', stt, tts, llm,
+    logger: { info() {}, error() {}, warn() {} },
+  });
+  bridge.start();
+  startCall(ws);
+  await tick(60);
+  bridge.agentSpeaking = false;
+  bridge.detector.setAgentSpeaking(false);
+
+  sendMedia(ws, speechFrame(), 25);
+  sendMedia(ws, silenceFrame(), 40);          // end of turn -> flush
+  await tick(250);
+
+  assert.strictEqual(llm.calls.length, 1,
+    'the first turn must be answered, not swallowed while the final was in flight');
+  assert.strictEqual(llm.calls[0].content, 'cleaning appointment kavali');
+});
+
+test('a transcriber that goes quiet does not hang the turn forever', async () => {
+  const ws = new FakeWs(), tts = new FakeTts(), llm = new FakeLlm();
+  const stt = new FakeStt();
+  stt.flush = function () { this.flushes = (this.flushes || 0) + 1; };   // never answers
+
+  const bridge = new CallBridge({
+    ws, agent: agentFixture(), businessName: 'Clinic', stt, tts, llm,
+    logger: { info() {}, error() {}, warn() {} },
+  });
+  bridge.start();
+  startCall(ws);
+  await tick(60);
+  bridge.agentSpeaking = false;
+  bridge.detector.setAgentSpeaking(false);
+
+  sendMedia(ws, speechFrame(), 25);
+  sendMedia(ws, silenceFrame(), 40);
+  await tick(900);                             // past FINAL_WAIT_MS
+
+  // Nothing was said, so there is nothing to answer; the point is that the
+  // bridge came back and can take the next turn.
+  assert.strictEqual(llm.calls.length, 0);
+  assert.strictEqual(bridge.closingTurn, false, 'the turn must not be left half-closed');
+});

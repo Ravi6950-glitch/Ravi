@@ -114,10 +114,20 @@ const DEMO_GREETINGS = {
   'en-IN': 'Hello! I am your AI receptionist. How can I help you today?',
 };
 
+// The disclosure is the first thing a caller hears and the one line that has to
+// land, so it is spoken in the language the rest of the call will be in. An
+// English sentence in front of a Telugu greeting is the wrong way round: the
+// person least likely to follow it is exactly the person it is there for.
+const DEMO_DISCLOSURES = {
+  'te-IN': 'ఈ కాల్‌కి AI అసిస్టెంట్ సమాధానం ఇస్తుంది, రికార్డ్ కావచ్చు.',
+  'hi-IN': 'इस कॉल का जवाब एक AI असिस्टेंट दे रहा है, और यह रिकॉर्ड हो सकती है।',
+  'en-IN': 'This call is handled by an AI assistant and may be recorded.',
+};
+
 /**
  * A throwaway agent for the public demo. It is not stored and belongs to no
  * workspace, so a demo call is never billed to a customer. The disclosure is
- * the same one real calls use.
+ * the same wording real calls use, in the language the call will be held in.
  */
 function buildDemoAgent({ language, businessName }) {
   const lang = DEMO_GREETINGS[language] ? language : 'te-IN';
@@ -132,7 +142,7 @@ function buildDemoAgent({ language, businessName }) {
     fallback_langs: ['hi-IN', 'en-IN'],
     business_name: businessName,
     greeting: DEMO_GREETINGS[lang],
-    disclosure: 'This call is handled by an AI assistant and may be recorded.',
+    disclosure: DEMO_DISCLOSURES[lang] || DEMO_DISCLOSURES['en-IN'],
     handoff_number: null,
     direction: 'outbound',
     is_active: true,

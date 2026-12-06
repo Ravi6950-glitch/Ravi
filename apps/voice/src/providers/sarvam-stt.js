@@ -10,7 +10,8 @@
 const { EventEmitter } = require('node:events');
 const WebSocket = require('ws');
 
-const DEFAULT_ENDPOINT = 'wss://api.sarvam.ai/speech-to-text-realtime/ws';
+const DEFAULT_ENDPOINT = process.env.SARVAM_STT_ENDPOINT
+  || 'wss://api.sarvam.ai/speech-to-text-realtime/ws';
 const RESPONSE_FIELDS = Object.freeze({
   transcriptPaths: [['data', 'transcript'], ['transcript'], ['text']],
   languagePaths: [['data', 'language_code'], ['language_code'], ['language']],

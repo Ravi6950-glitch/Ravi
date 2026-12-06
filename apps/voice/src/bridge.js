@@ -23,7 +23,11 @@ const PLIVO_EVENTS = Object.freeze({
   clearAudio: 'clearAudio',
 });
 
-const FRAME_MS = 20;              // Plivo sends 20ms frames
+const FRAME_MS = 20;                    // Plivo sends 20ms frames
+// How long to wait for the transcriber's final after a flush before answering
+// anyway. Long enough for a round trip, short enough that a dead transcriber
+// does not leave the caller in silence.
+const FINAL_WAIT_MS = 700;
 const MAX_HISTORY_TURNS = 20;     // keep the prompt small; latency scales with it
 
 class CallBridge extends EventEmitter {
@@ -46,6 +50,7 @@ class CallBridge extends EventEmitter {
     this.pendingCallerText = '';
     this.agentSpeaking = false;
     this.thinking = false;
+    this.closingTurn = false;
     this.abort = null;
 
     this.streamId = null;
@@ -128,9 +133,49 @@ class CallBridge extends EventEmitter {
       this.log.info('[turn] caller interrupted');
       this.stopSpeaking();
     } else if (event === 'end_of_turn') {
-      this.stt.flush();
-      this.respond();
+      this.endTurn();
     }
+  }
+
+  /**
+   * Close the caller's turn.
+   *
+   * flush() only asks the transcriber to finalise; the text comes back over the
+   * socket a moment later. Answering straight after the flush reads
+   * pendingCallerText before that reply lands, so the tail of every turn is
+   * dropped into the next one — and where the transcriber emits only on flush,
+   * which is what endpointing=manual asks for, the first turn has no text at
+   * all and every answer is a turn behind.
+   *
+   * Waiting costs latency, and this sits in the caller's wait time, so we only
+   * wait when there is nothing to answer with.
+   */
+  async endTurn() {
+    if (this.thinking || this.ended || this.closingTurn) return;
+    this.closingTurn = true;
+    try {
+      this.stt.flush();
+      if (!this.pendingCallerText.trim()) await this.waitForFinal(FINAL_WAIT_MS);
+      await this.respond();
+    } finally {
+      this.closingTurn = false;
+    }
+  }
+
+  /** Resolve on the next final transcript, or give up so a turn is never stuck. */
+  waitForFinal(ms) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.stt.removeListener('final', done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      this.stt.on('final', done);
+    });
   }
 
   onCallerText(text, lang, isFinal) {
@@ -205,6 +250,13 @@ class CallBridge extends EventEmitter {
     if (this.ended || !text) return;
     this.agentSpeaking = true;
     this.detector.setAgentSpeaking(true);
+
+    // Only reached when speech synthesis fails and there is no audio to
+    // measure. Characters per second is a poor stand-in for duration: it is
+    // calibrated on Latin script, and an abugida packs a whole syllable into
+    // one character, so it over-counts Telugu, Hindi and Tamil badly.
+    let holdMs = Math.max(400, Math.round((text.length / 14) * 1000));
+
     try {
       const { pcm, sampleRate, ms } = await this.tts.synthesize({
         text,
@@ -213,14 +265,17 @@ class CallBridge extends EventEmitter {
         tier: this.agent.voice_tier,
       });
       if (this.ended) return;
+      // Hold the floor for exactly as long as the audio just handed to the
+      // carrier. Guessing long is not the safe direction: a caller who waits
+      // politely for the agent to stop is then still inside its speaking
+      // window, so their reply is read as an interruption and their turn is
+      // thrown away. They answer a question and the agent never responds.
+      holdMs = Math.max(400, Math.round(((pcm.length / 2) / sampleRate) * 1000));
       this.sendAudio(audio.modelPcmToCarrierFrame(pcm, sampleRate));
       this.record(speaker, text, this.detectedLang, { llmMs, ttsMs: ms });
     } catch (err) {
       this.log.error('[tts]', err.message);
     } finally {
-      // Hold the floor for roughly as long as the audio lasts. Without this the
-      // VAD re-opens the caller's turn while the agent is still talking.
-      const holdMs = Math.max(400, Math.round((text.length / 14) * 1000));
       setTimeout(() => {
         this.agentSpeaking = false;
         this.detector.setAgentSpeaking(false);

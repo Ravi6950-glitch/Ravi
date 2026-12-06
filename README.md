@@ -35,12 +35,12 @@ apps/web/              storefront, dashboard, Razorpay webhook (no build step)
 ```bash
 cp .env.example .env          # fill in the keys
 npm install
-npm test                      # 113 tests, no network, keys or database needed
+npm test                      # 119 tests, no network, keys or database needed
 
 npm run db:load               # schema + migrations
 
 # The wallet is enforced in SQL, so those invariants are tested against a real
-# server. With a database pointed at, the same command runs 147.
+# server. With a database pointed at, the same command runs 153.
 TEST_DATABASE_URL="$DATABASE_URL" npm test
 npm run db:verify             # the same invariants, straight through psql
 
@@ -130,6 +130,23 @@ Two things that decide whether a call feels human, both in
   people; past ~1.2s callers say "hello?" and the call falls apart.
 - **Barge-in** stops playback and sends `clearAudio` when the caller interrupts.
   Without the carrier-side flush the agent keeps talking for seconds after.
+
+## Hearing a call without a carrier
+
+```bash
+node apps/voice/tools/demo-call.js
+```
+
+Places a call against the real voice service and prints what happened. The
+server, the WebSocket, the Plivo event protocol, the G.711 codec, resampling,
+turn detection, barge-in and prompt assembly all run for real; Plivo, Sarvam and
+the model are stood in locally, because reaching the real ones needs a carrier
+account and keys. The caller's audio is genuine mu-law that the VAD has to judge
+on its energy.
+
+It prints one line per turn, then what each vendor actually received. Three bugs
+came out of running it that no unit test had caught, all of them in the gap
+between components rather than inside one.
 
 ## The money path
 

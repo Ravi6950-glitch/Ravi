@@ -6,7 +6,8 @@
 // VERIFY BEFORE PRODUCTION: request field names and the audio encoding of the
 // response. Both are isolated here. Docs: https://docs.sarvam.ai
 
-const DEFAULT_ENDPOINT = 'https://api.sarvam.ai/text-to-speech';
+const DEFAULT_ENDPOINT = process.env.SARVAM_TTS_ENDPOINT
+  || 'https://api.sarvam.ai/text-to-speech';
 
 // Voice tiers map to models. Spark is the cheap high-volume voice, Elite the
 // most expressive. Keep this table as the single source of truth for cost.
