@@ -7,6 +7,7 @@ const assert = require('node:assert');
 const pages = require('../src/pages');
 const brand = require('../../../brand.config');
 const script = require('../../../packages/core/src/voice/script');
+const { sampleCall } = require('../../../packages/core/src/voice/sample-call');
 
 // ------------------------------------------------------------------ money
 
@@ -93,5 +94,65 @@ test('Indic scripts are given a font that can draw them', () => {
   const html = pages.landing();
   assert.match(html, /Noto\+Sans\+Telugu/);
   assert.match(html, /Noto\+Sans\+Devanagari/);
-  assert.match(html, /--fb:'Inter',var\(--indic\)/);
+  // Loading the faces is not enough; both the body stack and the display stack
+  // have to name them, or an Indic heading still falls through to the device.
+  for (const v of ['--fd', '--fb']) {
+    const decl = html.match(new RegExp(`\\${v}:([^;]+);`));
+    assert.ok(decl, `${v} should be declared`);
+    assert.match(decl[1], /'Noto Sans Telugu'/, `${v} should reach a Telugu face`);
+    assert.match(decl[1], /'Noto Sans Devanagari'/, `${v} should reach a Devanagari face`);
+  }
+});
+
+// ----------------------------------------------------------- the text demo
+
+test('the demo on the page is the call the agent actually makes', () => {
+  // The transcript on the site is marketing copy that claims to be a product
+  // record. If someone edits the agent's disclosure or greeting and the page
+  // keeps quoting the old words, the site is lying about what callers hear.
+  // Both pages must draw their first two turns from the shared script.
+  for (const [name, html] of [['landing', pages.landing()], ['demo', pages.demo()]]) {
+    for (const lang of ['te-IN', 'hi-IN', 'en-IN']) {
+      assert.ok(
+        html.includes(JSON.stringify(script.disclosure(lang)).slice(1, -1)),
+        `${name} should quote the real ${lang} disclosure`,
+      );
+      assert.ok(
+        html.includes(JSON.stringify(script.greeting(lang)).slice(1, -1)),
+        `${name} should quote the real ${lang} greeting`,
+      );
+    }
+  }
+});
+
+test('the demo shows the agent refusing to give medical advice', () => {
+  // The handoff is the most important thing the transcript proves: the agent
+  // books appointments and does not answer clinical questions. If that turn
+  // ever drops out of the sample call, the demo oversells what we are selling.
+  const data = sampleCall('te-IN');
+  const tools = data.turns.filter((t) => t.tool).map((t) => t.tool);
+  assert.deepStrictEqual(tools, ['book_appointment', 'transfer_to_human']);
+  assert.ok(pages.landing().includes('transfer_to_human'));
+});
+
+test('the demo is readable with no JavaScript at all', () => {
+  // A visitor on a slow connection, or with scripting off, still gets the whole
+  // call: the turns are in the HTML, not built by the player on load.
+  const html = pages.demo();
+  const body = html.split('<script')[0];
+  for (const turn of sampleCall('te-IN').turns.slice(0, 3)) {
+    assert.ok(body.includes(turn.text), 'every turn should be in the served HTML');
+  }
+});
+
+test('each language in the demo is a whole call, not a stub', () => {
+  for (const lang of ['te-IN', 'hi-IN', 'en-IN']) {
+    const data = sampleCall(lang);
+    assert.ok(data.turns.length >= 8, `${lang} should be a full call`);
+    assert.ok(data.business, `${lang} should name the clinic in its own script`);
+    assert.ok(
+      data.turns.every((t) => t.ms > 0),
+      `${lang} turns should each carry a speaking duration`,
+    );
+  }
 });

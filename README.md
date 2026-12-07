@@ -55,7 +55,7 @@ is wired up.
 ## Rebranding
 
 Edit `brand.config.js`, or set the `BRAND_*` variables. Nothing else hardcodes a
-name, colour, price or address. `Pilupu` (Telugu for "a call") is a placeholder.
+name, colour, price or address. `Vaani Setu` (Telugu for "a call") is a placeholder.
 
 ## Signing up
 

@@ -4,6 +4,8 @@
 
 const brand = require('../../../brand.config');
 const script = require('../../../packages/core/src/voice/script');
+const sample = require('../../../packages/core/src/voice/sample-call');
+const { sampleCall } = sample;
 
 // Plan prices are whole rupees and read better without decimals; a balance or
 // a charge is an amount of money on a bill, so it keeps its paise. Formatting
@@ -12,6 +14,14 @@ const rupees = (paise) => (paise / 100).toLocaleString('en-IN', {
   minimumFractionDigits: paise % 100 === 0 ? 0 : 2,
   maximumFractionDigits: 2,
 });
+
+// Everything rendered below is our own copy, but the transcript is text that
+// gets edited often and the dashboard renders names a customer typed. One
+// escaper, used everywhere text goes into markup, costs nothing and removes
+// the whole class of mistake.
+const esc = (value) => String(value)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 const money = (paise) => (paise / 100).toLocaleString('en-IN', {
   minimumFractionDigits: 2, maximumFractionDigits: 2,
@@ -27,6 +37,35 @@ const callTime = (ts) => new Date(ts).toLocaleString('en-IN', {
   timeStyle: 'short',
 });
 
+// Two ornaments, drawn rather than photographed. A kolam begins as a grid of
+// dots (pulli) before a line is ever drawn through them, so a dot grid is the
+// quietest possible way to say where this product is from. A jaali is the
+// pierced stone lattice in every old Indian building: it divides a space
+// without closing it, which is exactly what a section divider does.
+//
+// Both are inline SVG or gradients rather than images, so they take the theme's
+// colours, stay crisp at any size, cost no network request, and cannot fail to
+// load on a slow connection in a clinic.
+const jaali = (id = 'j') => `<svg class="jaali" aria-hidden="true" focusable="false">
+  <defs>
+    <pattern id="${id}" width="40" height="40" patternUnits="userSpaceOnUse">
+      <g fill="none" stroke="var(--warm)" stroke-width="1" opacity=".55">
+        <circle cx="0" cy="0" r="20"/><circle cx="40" cy="0" r="20"/>
+        <circle cx="0" cy="40" r="20"/><circle cx="40" cy="40" r="20"/>
+        <circle cx="20" cy="20" r="20"/>
+      </g>
+    </pattern>
+    <linearGradient id="${id}f" x1="0" x2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0"/>
+      <stop offset=".3" stop-color="#fff" stop-opacity="1"/>
+      <stop offset=".7" stop-color="#fff" stop-opacity="1"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <mask id="${id}m"><rect width="100%" height="100%" fill="url(#${id}f)"/></mask>
+  </defs>
+  <rect width="100%" height="100%" fill="url(#${id})" mask="url(#${id}m)"/>
+</svg>`;
+
 const layout = ({ title, body, description = brand.tagline }) => `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -34,121 +73,151 @@ const layout = ({ title, body, description = brand.tagline }) => `<!doctype html
 <meta name="description" content="${description}">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=Inter:wght@400;500;600&family=Noto+Sans+Devanagari:wght@400;600&family=Noto+Sans+Telugu:wght@400;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600&family=Noto+Sans+Devanagari:wght@400;500;600&family=Noto+Sans+Telugu:wght@400;500;600&display=swap">
 <style>
-/* A clinical palette: one accent, used sparingly, against a near-neutral
-   ground. Colour carries meaning here rather than decoration, so anything
-   coloured is either an action or a status. */
+/* Three colours, each with one job. Ink is every action and every link. Haldi
+   is warmth and ornament and is never a control — nothing clickable is yellow.
+   Clay appears once, on the figure that says what a missed call costs, because
+   that is the one number meant to sting. Everything else is paper and type. */
 :root{
-  --bg:#f7f8f8;--surface:#fff;--sunken:#eef1f0;--fg:#141b1a;--muted:#5b6866;
-  --line:#e2e7e5;--line-soft:#edf0ef;
-  --accent:${brand.colors.accent};--accent-ink:#fff;--accent-wash:#eef5f4;
-  --good:#1a6b45;--warn:#8a6210;--bad:#a32424;
-  --r:8px;--r-sm:5px;
-  --indic:'Noto Sans Devanagari','Noto Sans Telugu';
-  --fd:'Inter Tight',var(--indic),system-ui,-apple-system,sans-serif;
-  --fb:'Inter',var(--indic),system-ui,-apple-system,sans-serif;
+  --bg:#fbf7f0;--surface:#fff;--sunken:#f3ece1;--fg:#1c1714;--muted:#6e6158;
+  --line:#e6dccc;--line-soft:#f0e8db;
+  --ink:${brand.colors.accent};--ink-on:#fff;--ink-wash:#edf1f8;
+  --warm:${brand.colors.warm};--warm-wash:#fbf1de;
+  --clay:${brand.colors.clay};
+  --good:#2f6b45;--warn:#8a5a10;--bad:#a8302a;
+  --dot:rgba(201,130,31,.34);
+  --r:10px;--r-sm:6px;
+  --fd:'Fraunces','Noto Sans Devanagari','Noto Sans Telugu',Georgia,serif;
+  --fb:'Inter','Noto Sans Devanagari','Noto Sans Telugu',system-ui,-apple-system,sans-serif;
   --gap:clamp(3.5rem,7vw,6.5rem);
 }
 @media(prefers-color-scheme:dark){:root{
-  --bg:#0e1413;--surface:#151d1b;--sunken:#1c2523;--fg:#e8eeec;--muted:#95a4a1;
-  --line:#28332f;--line-soft:#1f2927;
-  --accent:${brand.colors.accentDark};--accent-ink:#06100f;--accent-wash:#13231f;
-  --good:#5fc08c;--warn:#ddb253;--bad:#ef8e8e;
+  --bg:#15110d;--surface:#1d1813;--sunken:#241e18;--fg:#f3ebe0;--muted:#a6978a;
+  --line:#332a22;--line-soft:#251f19;
+  --ink:${brand.colors.accentDark};--ink-on:#0c1526;--ink-wash:#17202e;
+  --warm:${brand.colors.warmDark};--warm-wash:#241b10;
+  --clay:${brand.colors.clayDark};
+  --good:#63c08c;--warn:#ddb253;--bad:#ef8e8e;
+  --dot:rgba(232,163,61,.24);
   color-scheme:dark;
 }}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--fg);
-  font:400 17px/1.65 var(--fb);-webkit-font-smoothing:antialiased;
-  font-feature-settings:"cv05" 1,"ss01" 1}
+  font:400 17px/1.68 var(--fb);-webkit-font-smoothing:antialiased}
 .wrap{max-width:1080px;margin:0 auto;padding-left:max(22px,env(safe-area-inset-left,0px));
   padding-right:max(22px,env(safe-area-inset-right,0px))}
 .narrow{max-width:760px}
-a{color:var(--accent);text-underline-offset:.18em}
+a{color:var(--ink);text-underline-offset:.18em}
 
-/* Type. Display is tightened and never shouts: the product is asking a doctor
-   to trust it with their patients, so the voice is plain. */
-h1,h2,h3{font-family:var(--fd);letter-spacing:-.022em;margin:0 0 .6rem;text-wrap:balance;font-weight:600}
-h1{font-size:clamp(2.1rem,4.6vw,3.35rem);line-height:1.08;letter-spacing:-.03em}
-h2{font-size:clamp(1.5rem,3vw,2.1rem);line-height:1.18}
-h3{font-size:1.06rem;line-height:1.35}
+/* A warm serif for anything said out loud, a plain sans for everything the
+   reader is meant to scan. The serif is what carries the feeling; the sans
+   keeps the prices and the policy pages sober. */
+h1,h2,h3{font-family:var(--fd);margin:0 0 .6rem;text-wrap:balance;font-weight:600;
+  letter-spacing:-.012em;font-variation-settings:"SOFT" 0,"WONK" 0}
+h1{font-size:clamp(2.2rem,5vw,3.6rem);line-height:1.06;letter-spacing:-.018em}
+h2{font-size:clamp(1.55rem,3.2vw,2.3rem);line-height:1.15}
+h3{font-size:1.1rem;line-height:1.35;letter-spacing:-.004em}
 p{margin:0 0 1.05rem;max-width:66ch}
-.lede{font-size:clamp(1.08rem,1.8vw,1.26rem);line-height:1.55;color:var(--muted);max-width:54ch}
-.eyebrow{font-family:var(--fb);font-size:.74rem;font-weight:600;letter-spacing:.12em;
-  text-transform:uppercase;color:var(--muted);margin:0 0 1rem}
+.lede{font-size:clamp(1.1rem,1.8vw,1.28rem);line-height:1.58;color:var(--muted);max-width:54ch}
+.eyebrow{font-family:var(--fb);font-size:.74rem;font-weight:600;letter-spacing:.13em;
+  text-transform:uppercase;color:var(--warm);margin:0 0 .9rem;display:flex;
+  align-items:center;gap:.55rem}
+/* A single kolam loop, as a mark before a section's name. */
+.eyebrow:before{content:"";width:.95rem;height:.95rem;flex:none;
+  background:radial-gradient(circle at 50% 50%,var(--warm) 1.7px,transparent 2px),
+             radial-gradient(circle at 15% 15%,var(--warm) 1.1px,transparent 1.5px),
+             radial-gradient(circle at 85% 15%,var(--warm) 1.1px,transparent 1.5px),
+             radial-gradient(circle at 15% 85%,var(--warm) 1.1px,transparent 1.5px),
+             radial-gradient(circle at 85% 85%,var(--warm) 1.1px,transparent 1.5px)}
 .num{font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
 
 /* Chrome */
-nav{border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--surface) 88%,transparent);
-  position:sticky;top:0;z-index:20;backdrop-filter:saturate(1.4) blur(10px)}
-nav .wrap{display:flex;align-items:center;gap:1.6rem;padding-block:.95rem;flex-wrap:wrap}
-.logo{font-family:var(--fd);font-weight:700;font-size:1.12rem;letter-spacing:-.02em;
-  text-decoration:none;color:var(--fg)}
+nav{border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--bg) 86%,transparent);
+  position:sticky;top:0;z-index:20;backdrop-filter:saturate(1.3) blur(10px)}
+nav .wrap{display:flex;align-items:center;gap:1.5rem;padding-block:.9rem;flex-wrap:wrap}
+.logo{font-family:var(--fd);font-weight:600;font-size:1.22rem;letter-spacing:-.015em;
+  text-decoration:none;color:var(--fg);display:flex;align-items:baseline;gap:.5rem}
+.logo i{font-style:normal;font-size:.78rem;font-family:var(--fb);color:var(--warm);
+  font-weight:500;letter-spacing:0}
 nav a.nl{color:var(--muted);text-decoration:none;font-size:.92rem;font-weight:500}
 nav a.nl:hover{color:var(--fg)}
 .spacer{flex:1}
-.btn{display:inline-block;background:var(--accent);color:var(--accent-ink);
-  padding:.72rem 1.3rem;border-radius:var(--r-sm);text-decoration:none;font-weight:600;
+.btn{display:inline-block;background:var(--ink);color:var(--ink-on);
+  padding:.74rem 1.35rem;border-radius:var(--r-sm);text-decoration:none;font-weight:600;
   font-size:.95rem;border:1px solid transparent;cursor:pointer;font-family:var(--fb);
   line-height:1.3;transition:opacity .15s}
 .btn:hover{opacity:.9}
 .btn.ghost{background:transparent;color:var(--fg);border-color:var(--line)}
-.btn.ghost:hover{border-color:var(--muted);opacity:1}
+.btn.ghost:hover{border-color:var(--warm);opacity:1}
+.btn:disabled{opacity:.5;cursor:default}
 
-/* Rhythm: space does the separating, not boxes. */
-section{padding-block:var(--gap);border-bottom:1px solid var(--line-soft)}
-section:last-of-type{border-bottom:0}
-.hero{padding-block:clamp(3.5rem,8vw,7rem) var(--gap)}
-/* Inner pages start closer to the nav: a title is not a hero. */
+/* Rhythm */
+section{padding-block:var(--gap);position:relative}
+section+section{border-top:1px solid var(--line-soft)}
+.hero{padding-block:clamp(3rem,7vw,5.5rem) var(--gap);
+  background-image:radial-gradient(circle,var(--dot) 1.3px,transparent 1.4px);
+  background-size:24px 24px;background-position:12px 12px;border-top:0}
 section.top{padding-block:clamp(2.2rem,4.5vw,3.4rem) var(--gap)}
-.hero h1{margin-bottom:1.1rem}
-.row{display:flex;gap:.75rem;flex-wrap:wrap;margin-top:1.8rem;align-items:center}
+.row{display:flex;gap:.75rem;flex-wrap:wrap;margin-top:1.9rem;align-items:center}
 
-/* Figures read as evidence, so they are set large, quiet and aligned. */
+/* The jaali band. A lattice divides a space without closing it. */
+.jaali{display:block;width:100%;height:54px;color:var(--warm)}
+.band{padding:0;border:0;margin:0;line-height:0}
+
+/* The first word a caller hears, in the scripts they hear it in. */
+.namaste{font-family:var(--fd);font-size:clamp(1.05rem,2vw,1.3rem);color:var(--warm);
+  margin:0 0 1.1rem;display:flex;flex-wrap:wrap;gap:.3rem .85rem;align-items:baseline}
+.namaste span:not(:last-child):after{content:"\\00b7";margin-left:.85rem;color:var(--line);
+  font-family:var(--fb)}
+
+/* Figures read as evidence: large, quiet, aligned. */
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));
   gap:1px;margin-top:3rem;background:var(--line);border:1px solid var(--line);
   border-radius:var(--r);overflow:hidden}
-.stat{background:var(--surface);padding:1.4rem 1.3rem;min-width:0}
-.stat b{display:block;font-family:var(--fd);font-size:1.85rem;line-height:1.05;
-  font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-bottom:.3rem}
+.stat{background:var(--surface);padding:1.45rem 1.3rem;min-width:0}
+.stat b{display:block;font-family:var(--fd);font-size:1.95rem;line-height:1.05;
+  font-weight:600;letter-spacing:-.015em;font-variant-numeric:tabular-nums;margin-bottom:.3rem}
 .stat span{font-size:.85rem;color:var(--muted);line-height:1.4;display:block}
-.langs{display:flex;flex-wrap:wrap;gap:.45rem;margin-top:1.6rem}
+.langs{display:flex;flex-wrap:wrap;gap:.45rem;margin-top:1.7rem}
 .langs span{background:var(--surface);border:1px solid var(--line);border-radius:99px;
-  padding:.26rem .8rem;font-size:.82rem;color:var(--muted)}
+  padding:.28rem .82rem;font-size:.82rem;color:var(--muted)}
 
-.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:1.1rem}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:1.15rem}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
-  padding:1.6rem;min-width:0}
+  padding:1.65rem;min-width:0}
 .card h3{margin-bottom:.45rem}
 .card p{font-size:.95rem;color:var(--muted);margin:0;max-width:none}
-.tier{border-top:2px solid var(--accent)}
-.price{font-family:var(--fd);font-size:2.05rem;line-height:1;margin:.35rem 0;
+.card .ico{display:block;width:30px;height:30px;color:var(--warm);margin-bottom:.9rem}
+.tier{border-top:2px solid var(--warm)}
+.price{font-family:var(--fd);font-size:2.15rem;line-height:1;margin:.35rem 0;
   font-weight:600;font-variant-numeric:tabular-nums}
 .price small{font-size:.8rem;color:var(--muted);font-family:var(--fb);font-weight:400}
 ul.ticks{list-style:none;padding:0;margin:1rem 0 0;font-size:.92rem}
 ul.ticks li{padding-left:1.4rem;position:relative;margin-bottom:.4rem;color:var(--muted)}
 ul.ticks li:before{content:"";position:absolute;left:0;top:.6em;width:.42rem;height:.42rem;
-  border-radius:50%;background:var(--accent)}
+  border-radius:50%;background:var(--warm)}
 
 /* Forms */
 .calc{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
   padding:1.7rem}
 .calc label{display:block;font-size:.86rem;color:var(--muted);margin:1.1rem 0 .3rem;font-weight:500}
 .calc label:first-of-type{margin-top:0}
-.calc input,.calc select{width:100%;padding:.68rem .8rem;border:1px solid var(--line);
+.calc input,.calc select{width:100%;padding:.7rem .82rem;border:1px solid var(--line);
   border-radius:var(--r-sm);background:var(--bg);color:var(--fg);font:inherit;
-  font-variant-numeric:tabular-nums;accent-color:var(--accent)}
-.calc input:focus,.calc select:focus{outline:2px solid var(--accent);outline-offset:1px;border-color:transparent}
+  font-variant-numeric:tabular-nums;accent-color:var(--ink)}
+.calc input:focus,.calc select:focus{outline:2px solid var(--ink);outline-offset:1px;border-color:transparent}
 .out{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1.2rem;
   margin-top:1.7rem;padding-top:1.4rem;border-top:1px solid var(--line)}
-.out div b{display:block;font-family:var(--fd);font-size:1.6rem;line-height:1.1;
+.out div b{display:block;font-family:var(--fd);font-size:1.7rem;line-height:1.1;
   font-weight:600;font-variant-numeric:tabular-nums}
 .out div span{font-size:.82rem;color:var(--muted)}
+.out div:first-child b{color:var(--clay)}
 
-/* Tables read as records. Numerals align; nothing is decorative. */
+/* Tables read as records. */
 table{width:100%;border-collapse:collapse;font-size:.93rem}
-th,td{text-align:left;padding:.68rem .7rem;border-bottom:1px solid var(--line-soft)}
+th,td{text-align:left;padding:.7rem .7rem;border-bottom:1px solid var(--line-soft)}
 th{font-size:.72rem;text-transform:uppercase;letter-spacing:.09em;color:var(--muted);
   font-weight:600;border-bottom-color:var(--line)}
 td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
@@ -157,13 +226,51 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
   border-radius:3px;background:var(--sunken);color:var(--muted)}
 .pill.good{color:var(--good)}.pill.warn{color:var(--warn)}
 
-/* An aside that carries a promise rather than a warning. */
-.note{background:var(--accent-wash);border:1px solid var(--line);border-left:2px solid var(--accent);
+.note{background:var(--warm-wash);border:1px solid var(--line);border-left:2px solid var(--warm);
   padding:1rem 1.2rem;border-radius:0 var(--r-sm) var(--r-sm) 0;font-size:.93rem;margin:1.4rem 0}
 .note p:last-child{margin-bottom:0}
 
-/* Utilities. Every page used to carry its own inline styles for these; one
-   definition keeps the five pages on the same rhythm. */
+/* The line the caller actually hears, quoted verbatim. */
+.says{display:grid;gap:1px;background:var(--line);border:1px solid var(--line);
+  border-radius:var(--r);overflow:hidden;margin-top:1.8rem}
+.says div{background:var(--surface);padding:1.25rem 1.4rem}
+.says dfn{display:block;font-style:normal;font-size:.74rem;font-weight:600;
+  letter-spacing:.1em;text-transform:uppercase;color:var(--warm);margin-bottom:.5rem}
+.says q{font-size:1.04rem;line-height:1.6;quotes:"\\201C" "\\201D"}
+
+/* The text demo: a call written out, played at the pace it is spoken. */
+.conv{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
+  overflow:hidden;margin-top:1.6rem}
+.conv-top{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap;
+  padding:.85rem 1.1rem;border-bottom:1px solid var(--line);background:var(--sunken)}
+.conv-top b{font-family:var(--fd);font-weight:600;font-size:.98rem}
+.conv-top .who{font-size:.8rem;color:var(--muted)}
+.tabs{display:flex;gap:.3rem;margin-left:auto;flex-wrap:wrap}
+.tabs button{font:600 .82rem/1 var(--fb);padding:.42rem .72rem;border-radius:99px;
+  border:1px solid var(--line);background:transparent;color:var(--muted);cursor:pointer}
+.tabs button[aria-pressed="true"]{background:var(--ink);border-color:var(--ink);color:var(--ink-on)}
+.log{padding:1.2rem 1.1rem;display:flex;flex-direction:column;gap:.85rem;
+  min-height:300px;max-height:460px;overflow-y:auto;scroll-behavior:smooth}
+.turn{max-width:min(80%,34rem);padding:.72rem .95rem;border-radius:var(--r);
+  border:1px solid var(--line);font-size:.97rem;line-height:1.55}
+.turn.agent{align-self:flex-start;background:var(--ink-wash);border-color:transparent}
+.turn.caller{align-self:flex-end;background:var(--sunken);border-color:transparent}
+.turn .en{display:block;margin-top:.4rem;font-size:.84rem;color:var(--muted);font-style:italic}
+.turn .tag{display:block;font-size:.66rem;font-weight:700;letter-spacing:.12em;
+  text-transform:uppercase;color:var(--warm);margin-bottom:.35rem}
+.ev{align-self:center;text-align:center;font-size:.8rem;color:var(--good);font-weight:600;
+  background:var(--surface);border:1px dashed var(--line);border-radius:99px;padding:.3rem .95rem}
+.typing{align-self:flex-start;display:flex;gap:.28rem;padding:.8rem .95rem}
+.typing i{width:.4rem;height:.4rem;border-radius:50%;background:var(--muted);
+  animation:bob 1.1s infinite ease-in-out}
+.typing i:nth-child(2){animation-delay:.16s}.typing i:nth-child(3){animation-delay:.32s}
+@keyframes bob{0%,60%,100%{opacity:.25;transform:translateY(0)}30%{opacity:.9;transform:translateY(-3px)}}
+@media(prefers-reduced-motion:reduce){.typing i{animation:none;opacity:.5}.log{scroll-behavior:auto}}
+.conv-foot{display:flex;gap:.7rem;align-items:center;flex-wrap:wrap;
+  padding:.85rem 1.1rem;border-top:1px solid var(--line);background:var(--sunken)}
+.conv-foot .fine{margin:0}
+
+.prose{max-width:68ch}.prose h2{margin-top:2.4rem}
 .mt{margin-top:2.7rem}
 .fine{font-size:.88rem;color:var(--muted)}
 .form{max-width:520px}
@@ -174,26 +281,20 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
   font-size:.89rem;line-height:1.45;color:var(--fg)}
 .check input{width:auto;margin-top:.3rem;flex:none}
 
-/* The line the caller actually hears, quoted verbatim. */
-.says{display:grid;gap:1px;background:var(--line);border:1px solid var(--line);
-  border-radius:var(--r);overflow:hidden;margin-top:1.8rem}
-.says div{background:var(--surface);padding:1.25rem 1.4rem}
-.says dfn{display:block;font-style:normal;font-size:.74rem;font-weight:600;
-  letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin-bottom:.5rem}
-.says q{font-size:1.02rem;line-height:1.55;quotes:"\\201C" "\\201D"}
-
-.prose{max-width:68ch}.prose h2{margin-top:2.4rem}
-footer{padding-block:3rem;color:var(--muted);font-size:.88rem;border-top:1px solid var(--line)}
+footer{padding-block:3rem;color:var(--muted);font-size:.88rem;border-top:1px solid var(--line);
+  background:var(--sunken)}
 footer a{color:var(--muted)}
 footer p{max-width:none}
 @media(max-width:560px){
   body{font-size:16px}
   .stats{grid-template-columns:1fr 1fr}
+  .turn{max-width:92%}
 }
 </style></head><body>
 <nav><div class="wrap">
-  <a class="logo" href="/">${brand.name}</a>
+  <a class="logo" href="/">${brand.name}<i>${brand.nameInScript['te-IN']}</i></a>
   <a class="nl" href="/#how">How it works</a>
+  <a class="nl" href="/demo">Demo</a>
   <a class="nl" href="/pricing">Pricing</a>
   <a class="nl" href="/trust">Trust</a>
   <a class="nl" href="/dashboard">Dashboard</a>
@@ -213,6 +314,167 @@ ${body}
   <p>Contact: ${brand.supportEmail} &middot; Prices in coins. 1 coin = &#8377;1.</p>
 </div></footer></body></html>`;
 
+// ---------------------------------------------------------------- text demo
+
+/**
+ * A whole call, written out and replayed at the pace it is spoken.
+ *
+ * The phone demo needs a carrier account and KYC that takes days. This needs
+ * nothing, so it works the moment the site is up — and it is the only part of
+ * the site where a visitor sees the agent refuse to give medical advice, which
+ * is the thing a doctor most wants to know.
+ *
+ * One function, used by both the landing page and /demo, so the two can never
+ * show different conversations.
+ */
+// The server-side twin of turnNode() in the player below. The two have to
+// agree, so the no-script transcript looks like the played one; the test suite
+// checks that both carry the same turns.
+function turnsMarkup(call) {
+  return call.turns.map((t) => {
+    const tag = t.note === 'disclosure'
+      ? '<span class="tag">Said before anything else</span>' : '';
+    const gloss = t.en ? `<span class="en" lang="en">${esc(t.en)}</span>` : '';
+    const ev = t.toolResult ? `<div class="ev">${esc(t.toolResult)}</div>` : '';
+    return `<div class="turn ${esc(t.who)}" lang="${esc(call.lang)}">`
+      + `${tag}${esc(t.text)}${gloss}</div>${ev}`;
+  }).join('\n');
+}
+
+function conversationDemo({ id = 'conv' } = {}) {
+  const calls = {};
+  for (const lang of sample.LANGS) calls[lang] = sampleCall(lang);
+
+  // Embedded as data rather than markup: the player writes each turn out one
+  // at a time, so the page cannot show the ending before the beginning.
+  // "<" is escaped so that nothing inside the script data can close this tag.
+  const data = JSON.stringify(calls).replace(/</g, '\\u003c');
+
+  const tabs = sample.LANGS.map((lang, i) =>
+    `<button type="button" data-lang="${lang}" aria-pressed="${i === 0 ? 'true' : 'false'}"
+       lang="${lang}">${calls[lang].langName}</button>`).join('');
+
+  // The call is written into the markup, not only into the data above. A
+  // visitor with scripting off, a slow phone that has not run the script yet,
+  // a search engine and a link preview all get the whole transcript. The
+  // player clears this before it animates, so nobody sees it twice.
+  const served = turnsMarkup(calls[script.DEFAULT_LANG]);
+
+  return `
+<div class="conv" id="${id}">
+  <div class="conv-top">
+    <b>${calls['te-IN'].business}</b>
+    <span class="who">incoming call &middot; 7:42 pm</span>
+    <div class="tabs" role="group" aria-label="Language">${tabs}</div>
+  </div>
+  <div class="log" id="${id}-log" role="log" aria-live="polite" aria-busy="false">${served}</div>
+  <div class="conv-foot">
+    <button class="btn" type="button" id="${id}-play">Play the call</button>
+    <button class="btn ghost" type="button" id="${id}-all">Show it all at once</button>
+    <span class="fine" id="${id}-state">The whole call. Nothing is hidden.</span>
+  </div>
+</div>
+<script>
+(function(){
+  var CALLS = ${data};
+  var root  = document.getElementById(${JSON.stringify(id)});
+  var log   = document.getElementById(${JSON.stringify(id + '-log')});
+  var play  = document.getElementById(${JSON.stringify(id + '-play')});
+  var all   = document.getElementById(${JSON.stringify(id + '-all')});
+  var state = document.getElementById(${JSON.stringify(id + '-state')});
+  var lang = 'te-IN', run = 0, timer = null;
+
+  // Someone who has asked their system for less motion wants the content, not
+  // the performance: they get the whole call at once and no typing dots.
+  var still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  function el(tag, cls, text){
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function turnNode(t){
+    var n = el('div', 'turn ' + t.who);
+    n.lang = lang;
+    if (t.note === 'disclosure') n.appendChild(el('span','tag','Said before anything else'));
+    n.appendChild(document.createTextNode(t.text));
+    if (t.en) { var g = el('span','en',t.en); g.lang = 'en'; n.appendChild(g); }
+    return n;
+  }
+  function clear(){ while (log.firstChild) log.removeChild(log.firstChild); }
+  function toBottom(){ log.scrollTop = log.scrollHeight; }
+
+  function showAll(){
+    run++; clearTimeout(timer); clear();
+    CALLS[lang].turns.forEach(function(t){
+      log.appendChild(turnNode(t));
+      if (t.toolResult) log.appendChild(el('div','ev',t.toolResult));
+    });
+    log.setAttribute('aria-busy','false');
+    state.textContent = 'The whole call. Nothing is hidden.';
+    play.disabled = false;
+    // To the top, not the bottom. The panel is taller than it is deep, so
+    // scrolling to the end would open the call on the transfer to a human —
+    // showing the visitor how it finishes before they know how it starts.
+    log.scrollTop = 0;
+  }
+
+  function playCall(){
+    if (still) return showAll();
+    var mine = ++run, turns = CALLS[lang].turns, i = 0;
+    clearTimeout(timer); clear();
+    play.disabled = true;
+    log.setAttribute('aria-busy','true');
+    state.textContent = 'Playing at the speed it is spoken\\u2026';
+
+    function next(){
+      if (mine !== run) return;
+      if (i >= turns.length){
+        log.setAttribute('aria-busy','false');
+        state.textContent = 'That is the whole call \\u2014 about a minute.';
+        play.disabled = false;
+        return;
+      }
+      var t = turns[i++];
+      // The agent pauses to think before it speaks; the caller does not.
+      var think = t.who === 'agent' ? el('div','typing') : null;
+      if (think){
+        think.appendChild(el('i')); think.appendChild(el('i')); think.appendChild(el('i'));
+        log.appendChild(think); toBottom();
+      }
+      timer = setTimeout(function(){
+        if (mine !== run) return;
+        if (think) log.removeChild(think);
+        log.appendChild(turnNode(t));
+        if (t.toolResult) log.appendChild(el('div','ev',t.toolResult));
+        toBottom();
+        timer = setTimeout(next, Math.min(2600, t.ms));
+      }, think ? 650 : 220);
+    }
+    next();
+  }
+
+  root.querySelector('.tabs').addEventListener('click', function(e){
+    var b = e.target.closest('button[data-lang]');
+    if (!b) return;
+    lang = b.getAttribute('data-lang');
+    root.querySelectorAll('.tabs button').forEach(function(x){
+      x.setAttribute('aria-pressed', String(x === b));
+    });
+    root.querySelector('.conv-top b').textContent = CALLS[lang].business;
+    showAll();
+  });
+  play.addEventListener('click', playCall);
+  all.addEventListener('click', showAll);
+
+  // Start on the whole thing, so the page is useful before anyone clicks and
+  // so a reader who never presses play still sees what the agent says.
+  showAll();
+})();
+</script>`;
+}
+
 // ---------------------------------------------------------------- landing
 
 function landing() {
@@ -225,6 +487,8 @@ function landing() {
     </div>`).join('');
   const body = `
 <section class="hero"><div class="wrap">
+  <p class="namaste">${Object.keys(script.GREETINGS).map((tag) =>
+    `<span lang="${tag}">${script.GREETINGS[tag].split('!')[0].split('।')[0].trim()}</span>`).join('')}</p>
   <h1>Answer every call.<br>In the language your patients speak.</h1>
   <p class="lede">${brand.name} gives your clinic an AI receptionist that picks up day and night,
   books appointments, and hands anything urgent straight to your team.</p>
@@ -247,6 +511,18 @@ function landing() {
   <p>Word for word, in the language the rest of the call will be held in. This line is part of
   the call itself, not a prompt you can edit, so nobody can remove it by accident.</p>
   <div class="says">${says}</div>
+</div></section>
+
+${jaali('a')}
+
+<section><div class="wrap">
+  <p class="eyebrow">Try it now</p>
+  <h2>A whole call, before you give us a phone number</h2>
+  <p>This is the script the agent follows, in the language you pick. It books the
+  appointment, and then it refuses to answer a question about pain &mdash; which is the
+  part most doctors want to see.</p>
+  ${conversationDemo({ id: 'home-conv' })}
+  <div class="row"><a class="btn ghost" href="/demo">Have it ring your phone instead</a></div>
 </div></section>
 
 <section><div class="wrap">
@@ -276,12 +552,12 @@ function landing() {
   <p class="eyebrow">Setup</p>
   <h2>Live in three steps</h2>
   <div class="grid3">
-    <div class="card"><h3>Describe the job</h3>
+    <div class="card"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a7 7 0 0 1-7 7H8l-5 3 1.4-4.2A7 7 0 0 1 10 5h4a7 7 0 0 1 7 7Z"/><path d="M8.5 10.5h7M8.5 14h4"/></svg><h3>Describe the job</h3>
       <p>Tell it in plain words who it is speaking to and what to ask. Nothing to code,
       no scripts to draw out.</p></div>
-    <div class="card"><h3>Test it on yourself</h3>
+    <div class="card"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.6h2"/><path d="M19.5 8.5a4.5 4.5 0 0 1 0 7M21.8 6a8 8 0 0 1 0 12"/></svg><h3>Test it on yourself</h3>
       <p>Talk to your own receptionist first. Fix anything you do not like before a patient hears it.</p></div>
-    <div class="card"><h3>Point your number at it</h3>
+    <div class="card"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h13"/><path d="m12 7.5 4.5 4.5L12 16.5"/><circle cx="19.5" cy="12" r="2.2"/></svg><h3>Point your number at it</h3>
       <p>Every call then appears in your dashboard with a recording, a transcript and a summary.</p></div>
   </div>
 </div></section>
@@ -305,6 +581,8 @@ function landing() {
   </div>
   <div class="row"><a class="btn ghost" href="/trust">How this is handled, in detail</a></div>
 </div></section>
+
+${jaali('c')}
 
 <section><div class="wrap">
   <p class="eyebrow">Price</p>
@@ -436,9 +714,19 @@ function dashboard({ balancePaise = 0, calls = [], stats = {} }) {
 function demo() {
   const body = `
 <section class="top"><div class="wrap">
-  <h1>Hear it call you</h1>
-  <p class="lede">Put in your number and ${brand.name} will ring you in a few seconds,
-  in the language you choose. It is the same agent your patients would reach.</p>
+  <p class="eyebrow">Demo</p>
+  <h1>Read the call, or have it ring you</h1>
+  <p class="lede">The same agent your patients would reach. Read it here in a few
+  seconds, or put in your number and let it call you.</p>
+  ${conversationDemo({ id: 'demo-conv' })}
+</div></section>
+
+${jaali('b')}
+
+<section><div class="wrap">
+  <p class="eyebrow">On the phone</p>
+  <h2>Have it ring you</h2>
+  <p class="lede">One call, about a minute, in the language you choose.</p>
 
   <div class="calc form">
     <form id="demoForm" autocomplete="on">
@@ -466,9 +754,11 @@ function demo() {
     </form>
   </div>
 
-  <div class="note">One call, about a minute. We use your number only to place this
-  call and to stop the same number being called repeatedly. It is not added to any
-  marketing list. The call opens by saying it is an AI and may be recorded.</div>
+  <div class="note">We use your number only to place this call and to stop the same
+  number being called repeatedly. It is not added to any marketing list. The call
+  opens by saying it is an AI and may be recorded &mdash; the same line you can read above.
+  If the form says calling is not switched on, the carrier account is not live yet;
+  the written call above is the whole script either way.</div>
 </div></section>
 
 <script>

@@ -6,16 +6,16 @@ const assert = require('node:assert');
 const { inspect } = require('../preflight');
 
 const GOOD = {
-  DATABASE_URL: 'postgres://u:p@db.internal:5432/pilupu',
+  DATABASE_URL: 'postgres://u:p@db.internal:5432/vaanisetu',
   OTP_SECRET: 'a'.repeat(40),
   SARVAM_API_KEY: 'sk_test',
   LLM_API_KEY: 'sk_test',
   PLIVO_AUTH_ID: 'MAX', PLIVO_AUTH_TOKEN: 'tok', DEMO_FROM_NUMBER: '+918031178559',
   RAZORPAY_KEY_ID: 'rzp', RAZORPAY_KEY_SECRET: 'sec',
-  VOICE_PUBLIC_URL: 'https://voice.pilupu.in',
-  VOICE_PUBLIC_WSS: 'wss://voice.pilupu.in/stream',
+  VOICE_PUBLIC_URL: 'https://voice.vaanisetu.in',
+  VOICE_PUBLIC_WSS: 'wss://voice.vaanisetu.in/stream',
   DEMO_VOICE_ID: 'priya',
-  BRAND_LEGAL_ENTITY: 'Pilupu Technologies Private Limited',
+  BRAND_LEGAL_ENTITY: 'Vaani Setu Technologies Private Limited',
   BRAND_ADDRESS: '1 Road, Hyderabad, Telangana, India',
 };
 const errorsFor = (overrides) => inspect({ ...GOOD, ...overrides }).errors;
@@ -43,15 +43,15 @@ test('every advertised speaker actually passes', () => {
 });
 
 test('a public address the carrier cannot reach is an error', () => {
-  assert.match(errorsFor({ VOICE_PUBLIC_WSS: 'ws://voice.pilupu.in' })[0], /requires wss/);
+  assert.match(errorsFor({ VOICE_PUBLIC_WSS: 'ws://voice.vaanisetu.in' })[0], /requires wss/);
   assert.match(errorsFor({ VOICE_PUBLIC_WSS: 'wss://localhost:8080/stream' })[0], /no carrier can reach/);
-  assert.match(errorsFor({ VOICE_PUBLIC_URL: 'http://voice.pilupu.in' })[0], /requires https/);
+  assert.match(errorsFor({ VOICE_PUBLIC_URL: 'http://voice.vaanisetu.in' })[0], /requires https/);
 });
 
 test('a bare hostname is fine, because that is what hosts hand out', () => {
   assert.deepStrictEqual(errorsFor({
-    VOICE_PUBLIC_WSS: 'pilupu-voice.onrender.com',
-    VOICE_PUBLIC_URL: 'pilupu-voice.onrender.com',
+    VOICE_PUBLIC_WSS: 'vaanisetu-voice.onrender.com',
+    VOICE_PUBLIC_URL: 'vaanisetu-voice.onrender.com',
   }), []);
 });
 

@@ -4,8 +4,8 @@ Two services, one database, one image.
 
 | Service | What it is | Must not sleep |
 |---|---|---|
-| `pilupu-web` | the storefront, sign-in, dashboard, demo form | sign-in SMS is lost while asleep |
-| `pilupu-voice` | the audio bridge Plivo opens a WebSocket into | **a sleeping bridge drops live calls** |
+| `vaanisetu-web` | the storefront, sign-in, dashboard, demo form | sign-in SMS is lost while asleep |
+| `vaanisetu-voice` | the audio bridge Plivo opens a WebSocket into | **a sleeping bridge drops live calls** |
 
 They are separate because the bridge holds a socket open for the length of every
 call. Sharing a process would mean a storefront deploy cut whoever was mid-call,
@@ -34,15 +34,15 @@ requires them. Preflight treats a placeholder there as an error, not a warning.
 `render.yaml` describes everything. In Render: **New → Blueprint**, point it at
 this repository and the branch you deploy from.
 
-It creates `pilupu-db`, `pilupu-web`, `pilupu-voice`, and an env group
-`pilupu-brand`. Fill in every variable marked `sync: false` in the dashboard —
+It creates `vaanisetu-db`, `vaanisetu-web`, `vaanisetu-voice`, and an env group
+`vaanisetu-brand`. Fill in every variable marked `sync: false` in the dashboard —
 they are deliberately absent from the file so no secret is ever committed.
 
-**After the first deploy**, open the `pilupu-voice` service, copy its public
+**After the first deploy**, open the `vaanisetu-voice` service, copy its public
 hostname, and set on that service:
 
 ```
-VOICE_PUBLIC_WSS = <that hostname>          # e.g. pilupu-voice.onrender.com
+VOICE_PUBLIC_WSS = <that hostname>          # e.g. vaanisetu-voice.onrender.com
 VOICE_PUBLIC_URL = <that hostname>
 ```
 
@@ -139,13 +139,13 @@ that proves the whole chain — carrier, socket, speech, model, speech — works
 ## 8. Running it locally in Docker
 
 ```bash
-docker build -t pilupu .
+docker build -t vaanisetu .
 docker run --rm -p 3000:3000 \
   -e DATABASE_URL=postgres://… -e OTP_SECRET=$(openssl rand -base64 48) \
-  pilupu
+  vaanisetu
 docker run --rm -p 8080:8080 \
   -e DATABASE_URL=postgres://… -e SARVAM_API_KEY=… -e LLM_API_KEY=… \
-  pilupu node apps/voice/src/server.js
+  vaanisetu node apps/voice/src/server.js
 ```
 
 One image, both services; the start command picks which. It runs as the

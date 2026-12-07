@@ -1,5 +1,5 @@
 {
-  "name": "@pilupu/db",
+  "name": "@vaanisetu/db",
   "version": "0.1.0",
   "private": true,
   "description": "Postgres schema and the wallet invariants, tested against a real server",
