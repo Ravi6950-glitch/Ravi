@@ -7,14 +7,18 @@
     "apps/*"
   ],
   "scripts": {
-    "test": "npm run test:core && npm run test:voice && npm run test:web && npm run test:db",
+    "test": "npm run test:core && npm run test:voice && npm run test:web && npm run test:db && npm run test:tools",
     "test:core": "cd packages/core && node --test \"test/*.test.js\"",
     "test:voice": "cd apps/voice && node --test \"test/*.test.js\"",
     "test:web": "cd apps/web && node --test \"test/*.test.js\"",
     "web": "node apps/web/src/server.js",
     "voice": "node apps/voice/src/server.js",
-    "db:load": "psql \"$DATABASE_URL\" -f packages/db/schema.sql && psql \"$DATABASE_URL\" -f packages/db/002_auth_demo.sql",
+    "db:load": "psql \"$DATABASE_URL\" -f packages/db/001_schema.sql && psql \"$DATABASE_URL\" -f packages/db/002_auth_demo.sql",
     "test:db": "cd packages/db && node --test \"test/*.test.js\"",
-    "db:verify": "packages/db/verify.sh"
+    "db:verify": "packages/db/verify.sh",
+    "test:tools": "node --test \"tools/test/*.test.js\"",
+    "preflight": "node tools/preflight.js",
+    "db:migrate": "node packages/db/migrate.js",
+    "db:baseline": "node packages/db/migrate.js --baseline"
   }
 }

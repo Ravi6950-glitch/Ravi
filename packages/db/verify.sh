@@ -31,7 +31,7 @@ else
   DB="${DATABASE_URL:?set DATABASE_URL, or pass --scratch}"
 fi
 
-psql "$DB" -v ON_ERROR_STOP=1 -q -f packages/db/schema.sql     || exit 1
+psql "$DB" -v ON_ERROR_STOP=1 -q -f packages/db/001_schema.sql     || exit 1
 psql "$DB" -v ON_ERROR_STOP=1 -q -f packages/db/002_auth_demo.sql || exit 1
 echo "schema loaded"
 

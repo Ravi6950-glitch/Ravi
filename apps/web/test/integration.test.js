@@ -345,3 +345,30 @@ test('"today" is cut on the customer clock, not the server\'s', async () => {
   assert.strictEqual(rows[0].boundaries_differ, true,
     'this test is only meaningful while the server clock is not Indian midnight');
 });
+
+// -------------------------------------------------------------- health
+
+test('health passes while the database answers', async () => {
+  const res = await fetch(`${base}/health`);
+  assert.strictEqual(res.status, 200);
+  assert.deepStrictEqual(await res.json(), { ok: true, demo: false });
+});
+
+test('health fails when the database does not answer', async () => {
+  // A health check that only proves the process is listening keeps an instance
+  // with a dead pool in rotation, serving 500s to customers. So take the
+  // database away and insist the check notices.
+  const { pool: appPool } = require('../src/server');
+  const origQuery = appPool.query.bind(appPool);
+  appPool.query = async () => { throw new Error('connection terminated unexpectedly'); };
+  const origError = console.error;
+  console.error = () => {};
+  try {
+    const res = await fetch(`${base}/health`);
+    assert.strictEqual(res.status, 503, 'an unreachable database must fail the check');
+    assert.deepStrictEqual(await res.json(), { ok: false, error: 'database' });
+  } finally {
+    appPool.query = origQuery;
+    console.error = origError;
+  }
+});

@@ -11,10 +11,18 @@ const { SarvamSttStream } = require('./providers/sarvam-stt');
 const { SarvamTts } = require('./providers/sarvam-tts');
 const { ConversationModel } = require('./providers/llm');
 const billing = require('../../../packages/core/src/billing/ledger');
+const endpoints = require('../../../packages/core/src/voice/endpoints');
 const script = require('../../../packages/core/src/voice/script');
 
-const PORT = Number(process.env.VOICE_PORT || 8080);
-const PUBLIC_WSS = process.env.VOICE_PUBLIC_WSS || `wss://localhost:${PORT}/stream`;
+// Managed hosts (Render, Railway, Fly) assign a port and pass it as PORT; the
+// service-specific name wins so that running both locally does not put them on
+// the same socket.
+const PORT = Number(process.env.VOICE_PORT || process.env.PORT || 8080);
+// The address Plivo is told to open the audio socket to. Normalised for the
+// same reason as VOICE_PUBLIC_URL in the storefront: a carrier given a
+// scheme-less or mis-schemed address never connects, and the call dies in
+// silence rather than with an error.
+const PUBLIC_WSS = endpoints.streamUrl(process.env.VOICE_PUBLIC_WSS, { port: PORT });
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 
@@ -143,14 +151,37 @@ function buildDemoAgent({ language, businessName }) {
   };
 }
 
+// Everything that goes between XML tags has to be escaped. The query string
+// alone guarantees it: URLSearchParams joins with a bare "&", which is not a
+// legal character in XML text, so the document Plivo fetched was never
+// well-formed — it only worked for as long as Plivo's parser was forgiving.
+// The business name comes from a public web form, so it is attacker-reachable
+// as well.
+const xmlText = (value) => String(value)
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&apos;');
+
 // ------------------------------------------------------------------ http
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
 
+  // Checked by the host. It touches the database because a voice instance that
+  // cannot reach it will answer a call and then fail to bill or record it,
+  // which is worse than not answering.
   if (url.pathname === '/health') {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    return res.end(JSON.stringify({ ok: true }));
+    try {
+      await pool.query('SELECT 1');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: true }));
+    } catch (e) {
+      console.error('[health]', e.message);
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: false, error: 'database' }));
+    }
   }
 
   // Public demo. The visitor asked us to call them, so there is no number
@@ -165,7 +196,7 @@ const server = http.createServer(async (req, res) => {
     return res.end(
       `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <Stream bidirectional="true" keepCallAlive="true" contentType="audio/x-mulaw;rate=8000" streamTimeout="180">${PUBLIC_WSS}?${qs}</Stream>
+  <Stream bidirectional="true" keepCallAlive="true" contentType="audio/x-mulaw;rate=8000" streamTimeout="180">${xmlText(`${PUBLIC_WSS}?${qs}`)}</Stream>
 </Response>`
     );
   }
@@ -197,7 +228,7 @@ const server = http.createServer(async (req, res) => {
     return res.end(
       `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <Stream bidirectional="true" keepCallAlive="true" contentType="audio/x-mulaw;rate=8000" streamTimeout="600">${PUBLIC_WSS}?to=${encodeURIComponent(to)}</Stream>
+  <Stream bidirectional="true" keepCallAlive="true" contentType="audio/x-mulaw;rate=8000" streamTimeout="600">${xmlText(`${PUBLIC_WSS}?to=${encodeURIComponent(to)}`)}</Stream>
 </Response>`
     );
   }
@@ -268,4 +299,4 @@ if (require.main === module) {
   server.listen(PORT, () => console.info(`voice service on :${PORT}`));
 }
 
-module.exports = { server, loadAgentForNumber, persistCall, buildDemoAgent };
+module.exports = { server, loadAgentForNumber, persistCall, buildDemoAgent, xmlText };

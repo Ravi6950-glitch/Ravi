@@ -7,6 +7,7 @@ const { Pool } = require('pg');
 
 const brand = require('../../../brand.config');
 const pages = require('./pages');
+const endpoints = require('../../../packages/core/src/voice/endpoints');
 const { verifySignature, parsePaymentEvent } = require('./razorpay');
 const auth = require('./auth');
 const demoGate = require('./demo');
@@ -14,7 +15,10 @@ const { PlivoClient } = require('../../voice/src/providers/plivo');
 const sessionLib = require('../../../packages/core/src/auth/session');
 const { maskPhone } = require('../../../packages/core/src/phone');
 
-const PORT = Number(process.env.WEB_PORT || 3000);
+// Managed hosts (Render, Railway, Fly) assign a port and pass it as PORT; the
+// service-specific name wins so that running both locally does not put them on
+// the same socket.
+const PORT = Number(process.env.WEB_PORT || process.env.PORT || 3000);
 const DEMO = !process.env.DATABASE_URL;   // run the storefront with no database
 
 const pool = DEMO ? null : new Pool({ connectionString: process.env.DATABASE_URL });
@@ -34,7 +38,11 @@ const SAMPLE = {
 
 const OTP_SECRET = process.env.OTP_SECRET || '';
 const SECURE_COOKIES = process.env.NODE_ENV === 'production';
-const VOICE_PUBLIC_URL = process.env.VOICE_PUBLIC_URL || '';
+// Plivo fetches the answer XML from here, so it must be an absolute https URL
+// reachable from Plivo's network. Normalised because a host pasted without a
+// scheme reaches Plivo as a relative path it silently cannot fetch, which looks
+// exactly like a call that never rings.
+const VOICE_PUBLIC_URL = endpoints.httpsBase(process.env.VOICE_PUBLIC_URL);
 const DEMO_FROM_NUMBER = process.env.DEMO_FROM_NUMBER || '';
 
 const plivo = (process.env.PLIVO_AUTH_ID && process.env.PLIVO_AUTH_TOKEN)
@@ -311,8 +319,21 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    // The host restarts an instance that fails this and keeps one that passes
+    // in rotation, so it has to touch the database. A health check that only
+    // proves the process is listening keeps a service with a dead connection
+    // pool serving errors to customers.
     if (path === '/health') {
-      return send(res, 200, JSON.stringify({ ok: true, demo: DEMO }), 'application/json');
+      if (DEMO) {
+        return send(res, 200, JSON.stringify({ ok: true, demo: true }), 'application/json');
+      }
+      try {
+        await pool.query('SELECT 1');
+        return send(res, 200, JSON.stringify({ ok: true, demo: false }), 'application/json');
+      } catch (e) {
+        console.error('[health]', e.message);
+        return send(res, 503, JSON.stringify({ ok: false, error: 'database' }), 'application/json');
+      }
     }
 
     // ---------------------------------------------------- pages
@@ -361,4 +382,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server };
+module.exports = { server, pool };

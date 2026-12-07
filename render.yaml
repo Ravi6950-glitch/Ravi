@@ -1,0 +1,131 @@
+# Render blueprint. Create the services with: New > Blueprint, pointed at this
+# repository. Everything marked `sync: false` is a secret you paste once in the
+# dashboard; nothing secret is stored in this file.
+#
+# Two web services, not one. The voice bridge holds a WebSocket open for the
+# length of every call, so it cannot share a process with request/response
+# traffic: a storefront deploy would cut live calls, and a busy storefront would
+# starve the audio loop. They also scale on different things — the storefront on
+# requests, the bridge on concurrent calls.
+
+databases:
+  - name: pilupu-db
+    databaseName: pilupu
+    user: pilupu
+    plan: basic-256mb        # ↑ before launch; the free tier expires after 30 days
+    postgresMajorVersion: "16"
+    ipAllowList: []          # reachable only from inside the Render network
+
+services:
+  # ------------------------------------------------------------------ storefront
+  - type: web
+    name: pilupu-web
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter            # the free plan sleeps, which loses sign-in SMS
+    region: singapore        # nearest to Indian callers; latency is the product
+    healthCheckPath: /health
+    # Runs on every deploy, before the new instance takes traffic. Preflight
+    # refuses settings that only fail on a live call; the migration runner
+    # records what it has applied, so it is a no-op on a redeploy.
+    preDeployCommand: node tools/preflight.js --web && node packages/db/migrate.js
+    dockerCommand: node apps/web/src/server.js
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase: { name: pilupu-db, property: connectionString }
+      - key: NODE_ENV
+        value: production
+      # Render terminates TLS in front of the service and always rewrites
+      # X-Forwarded-For, so the header can be trusted here. Do NOT set this on a
+      # host without such a proxy: a visitor could then spoof their IP and walk
+      # through the demo rate limits.
+      - key: TRUST_PROXY
+        value: "1"
+      # The storefront builds the answer URL Plivo fetches, so it needs the
+      # voice service's public name. `host` is a bare hostname; the storefront
+      # normalises it to https:// itself.
+      - key: VOICE_PUBLIC_URL
+        fromService: { name: pilupu-voice, type: web, property: host }
+      - key: OTP_SECRET
+        generateValue: true          # Render generates it; never printed here
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        value: gpt-4o-mini
+      - key: PLIVO_AUTH_ID
+        sync: false
+      - key: PLIVO_AUTH_TOKEN
+        sync: false
+      - key: DEMO_FROM_NUMBER
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - fromGroup: pilupu-brand
+
+  # ------------------------------------------------------------------ voice bridge
+  - type: web
+    name: pilupu-voice
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter            # must NOT sleep: a sleeping bridge drops the call
+    region: singapore
+    healthCheckPath: /health
+    preDeployCommand: node tools/preflight.js --voice
+    dockerCommand: node apps/voice/src/server.js
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase: { name: pilupu-db, property: connectionString }
+      - key: NODE_ENV
+        value: production
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: SARVAM_STT_MODEL
+        value: saaras:v4
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        value: gpt-4o-mini
+      # The speaker must be one the TTS model supports or every call fails on
+      # its first line. See .env.example for the list bulbul:v3 accepts.
+      - key: DEMO_VOICE_ID
+        value: priya
+      - key: DEMO_VOICE_TIER
+        value: boost
+      # Plivo dials back into this host, so it has to be the public name Render
+      # gives the service — set by hand after the first deploy, because the
+      # service cannot refer to its own hostname in its own definition.
+      - key: VOICE_PUBLIC_WSS
+        sync: false
+      - key: VOICE_PUBLIC_URL
+        sync: false
+      - fromGroup: pilupu-brand
+
+# Shared by both services so the storefront and the voice agent cannot end up
+# branded differently. Create it under Env Groups and fill in the two legal
+# fields — Razorpay will not activate an account without them, and Indian
+# consumer law requires them on the site.
+envVarGroups:
+  - name: pilupu-brand
+    envVars:
+      - key: BRAND_NAME
+        value: Pilupu
+      - key: BRAND_TAGLINE
+        value: The receptionist who never misses a call
+      - key: BRAND_DOMAIN
+        value: pilupu.in
+      - key: BRAND_EMAIL
+        value: hello@pilupu.in
+      - key: BRAND_TIMEZONE
+        value: Asia/Kolkata
+      - key: BRAND_LEGAL_ENTITY
+        sync: false
+      - key: BRAND_ADDRESS
+        sync: false
+      - key: BRAND_GSTIN
+        sync: false
