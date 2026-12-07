@@ -137,7 +137,7 @@ function buildDemoAgent({ language, businessName }) {
     isDemo: true,
     name: 'Priya',
     voice_tier: process.env.DEMO_VOICE_TIER || 'boost',
-    voice_id: process.env.DEMO_VOICE_ID || 'anushka',
+    voice_id: process.env.DEMO_VOICE_ID || 'priya',
     primary_lang: lang,
     fallback_langs: ['hi-IN', 'en-IN'],
     business_name: businessName,

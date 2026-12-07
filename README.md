@@ -158,14 +158,13 @@ measures what a caller actually waits.
 
 ## How long a caller waits
 
-Measured from the caller's last word to the first audio back, with vendor
-latencies set to lifelike values (`STT_MS=120 LLM_MS=450`):
+Measured from the caller's last word to the first audio back:
 
 ```bash
-REALTIME=1 node apps/voice/tools/demo-call.js    # mean 1161ms, worst 1414ms
+REALTIME=1 node apps/voice/tools/demo-call.js    # mean 1937ms, worst 2433ms
 ```
 
-It was 1507ms before three changes, each of which removes a wait rather than
+It was 2470ms before three changes, each of which removes a wait rather than
 making a step faster. Nothing in the pipeline is quicker than it was; less of it
 happens in series.
 
@@ -174,19 +173,30 @@ happens in series.
   the first one is on the critical path.
 - **The model is streamed** (`providers/llm.js`). Each finished sentence goes to
   synthesis as it lands, so the caller stops waiting for the whole reply to be
-  written. This is the largest of the three, because the model is the longest
-  step in a turn.
+  written.
 - **The transcript is committed during the hangover, not after it**
   (`turn.js`, `preflush`). After 300ms of silence the audio is sent to be
   finalised; the transcriber's round trip then happens inside the 700ms the
   agent is waiting anyway. Nothing is said on the strength of it, so a caller
   who was only pausing is not cut off.
 
-A single-sentence reply still pays the full model time — there is nothing to
-start early — so the worst case moves far less than the mean. After these
-changes the 700ms hangover is the largest remaining term, and it is a judgement
-about people rather than an engineering cost: `silenceHangoverMs` and
-`preflushMs` in `turn.js` are where to trade one against the other.
+A single-sentence reply has nothing to start early, so the worst case moves far
+less than the mean.
+
+The speech figures the harness uses are measured against Sarvam bulbul:v3 —
+about 600ms per request plus 15ms per character, and 80ms of audio per
+character of Telugu. They were guesses first (180ms + 6ms/char) and the guess
+was out by five times, which made synthesis look like a rounding error when it
+is the longest step in a turn. Both numbers in this section moved when the
+guesses were replaced: the wait was worse than reported and the saving was
+larger. The transcriber and model costs are still estimates, so treat the total
+as the shape of the problem rather than a promise.
+
+What is left is mostly not the code. Synthesis is roughly half the wait and
+belongs to the vendor; the 700ms hangover is the next largest term and is a
+judgement about how long callers pause, not an engineering cost
+(`silenceHangoverMs` and `preflushMs` in `turn.js` trade one against the
+other).
 
 ## The money path
 

@@ -23,11 +23,18 @@ const FRAME_MS = 20;
 // What the real vendors cost, so the pipeline's own shape is measured against
 // something lifelike rather than against stand-ins that answer instantly.
 // Override to explore: STT_MS=200 LLM_MS=600 node apps/voice/tools/demo-call.js
+//
+// The speech numbers are measured against Sarvam bulbul:v3, three runs each at
+// 10 to 49 characters of Telugu, after a warm-up: roughly a 600ms fixed cost
+// plus 15ms per character, and about 80ms of audio per character. They were
+// guesses before (180ms + 6ms/char) and the guess was out by 5x, which made
+// synthesis look like a rounding error when it is in fact the longest step in
+// a turn. The transcriber and model figures are still estimates.
 const VENDOR = {
-  sttFinalMs: Number(process.env.STT_MS || 120),   // flush -> final transcript
-  llmMs:      Number(process.env.LLM_MS || 450),   // request -> full completion
-  ttsMsPerChar: Number(process.env.TTS_MS_PER_CHAR || 6),  // synthesis cost
-  ttsFloorMs: Number(process.env.TTS_FLOOR_MS || 180),
+  sttFinalMs: Number(process.env.STT_MS || 120),   // flush -> final transcript (estimated)
+  llmMs:      Number(process.env.LLM_MS || 450),   // request -> full completion (estimated)
+  ttsMsPerChar: Number(process.env.TTS_MS_PER_CHAR || 15),  // measured
+  ttsFloorMs: Number(process.env.TTS_FLOOR_MS || 600),      // measured, additive
   // A model does not produce its reply all at once: it spends a while before
   // the first token (prefill), then emits the rest at a fairly steady rate.
   // Where that boundary falls decides how much a streamed reply can win.
@@ -111,14 +118,15 @@ function startTts() {
     req.on('end', () => {
       const { text, target_language_code: lang } = JSON.parse(body || '{}');
       state.calls.push({ text, lang, at: Date.now(), key: req.headers['api-subscription-key'] });
-      // Roughly speech-paced, but shortened so a scripted call runs in seconds.
-      const samples = Math.round(16000 * Math.max(0.4, text.length * 0.03));
+      // Telugu runs about 80ms of audio per character, measured.
+      const samples = Math.round(16000 * Math.max(0.4, text.length * 0.08));
       const pcm = Buffer.alloc(samples * 2);
       for (let i = 0; i < samples; i++) {
         pcm.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 220 * i) / 16000) * 8000), i * 2);
       }
-      // Synthesis takes longer for more text, as it does live.
-      const cost = Math.max(VENDOR.ttsFloorMs, Math.round(text.length * VENDOR.ttsMsPerChar));
+      // A fixed cost per request plus a per-character one, which is the shape
+      // the measurements show — not a floor the short chunks hide under.
+      const cost = VENDOR.ttsFloorMs + Math.round(text.length * VENDOR.ttsMsPerChar);
       setTimeout(() => {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ audios: [wav(pcm, 16000).toString('base64')] }));
