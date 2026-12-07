@@ -33,7 +33,9 @@ services:
     # instances do not run pre-deploy commands — move them back to
     # preDeployCommand when this moves to a paid plan, so a failed migration
     # stops the deploy instead of crash-looping the new instance.
-    dockerCommand: node tools/preflight.js --web && node packages/db/migrate.js && node apps/web/src/server.js
+    # No "&&" here: Render runs this without a shell, so a chained string is
+    # passed to node as arguments and only the first command runs.
+    dockerCommand: sh ./tools/start.sh web
     envVars:
       - key: DATABASE_URL
         fromDatabase: { name: vaanisetu-db, property: connectionString }
@@ -81,7 +83,7 @@ services:
                              # a sleeping bridge drops whoever is on the line.
     region: singapore
     healthCheckPath: /health
-    dockerCommand: node tools/preflight.js --voice && node apps/voice/src/server.js
+    dockerCommand: sh ./tools/start.sh voice
     envVars:
       - key: DATABASE_URL
         fromDatabase: { name: vaanisetu-db, property: connectionString }

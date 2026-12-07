@@ -5,7 +5,7 @@
     "dockerfilePath": "Dockerfile"
   },
   "deploy": {
-    "startCommand": "node tools/preflight.js --voice && node apps/voice/src/server.js",
+    "startCommand": "sh ./tools/start.sh voice",
     "healthcheckPath": "/health",
     "healthcheckTimeout": 30,
     "restartPolicyType": "ON_FAILURE",
