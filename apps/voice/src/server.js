@@ -11,6 +11,7 @@ const { SarvamSttStream } = require('./providers/sarvam-stt');
 const { SarvamTts } = require('./providers/sarvam-tts');
 const { ConversationModel } = require('./providers/llm');
 const billing = require('../../../packages/core/src/billing/ledger');
+const script = require('../../../packages/core/src/voice/script');
 
 const PORT = Number(process.env.VOICE_PORT || 8080);
 const PUBLIC_WSS = process.env.VOICE_PUBLIC_WSS || `wss://localhost:${PORT}/stream`;
@@ -108,29 +109,13 @@ async function persistCall(agent, summary) {
 
 // ------------------------------------------------------------------ demo agent
 
-const DEMO_GREETINGS = {
-  'te-IN': 'నమస్కారం! నేను మీ AI రిసెప్షనిస్ట్‌ని. ఎలా సహాయపడగలను?',
-  'hi-IN': 'नमस्ते! मैं आपकी AI रिसेप्शनिस्ट हूँ। मैं कैसे मदद कर सकती हूँ?',
-  'en-IN': 'Hello! I am your AI receptionist. How can I help you today?',
-};
-
-// The disclosure is the first thing a caller hears and the one line that has to
-// land, so it is spoken in the language the rest of the call will be in. An
-// English sentence in front of a Telugu greeting is the wrong way round: the
-// person least likely to follow it is exactly the person it is there for.
-const DEMO_DISCLOSURES = {
-  'te-IN': 'ఈ కాల్‌కి AI అసిస్టెంట్ సమాధానం ఇస్తుంది, రికార్డ్ కావచ్చు.',
-  'hi-IN': 'इस कॉल का जवाब एक AI असिस्टेंट दे रहा है, और यह रिकॉर्ड हो सकती है।',
-  'en-IN': 'This call is handled by an AI assistant and may be recorded.',
-};
-
 /**
  * A throwaway agent for the public demo. It is not stored and belongs to no
  * workspace, so a demo call is never billed to a customer. The disclosure is
  * the same wording real calls use, in the language the call will be held in.
  */
 function buildDemoAgent({ language, businessName }) {
-  const lang = DEMO_GREETINGS[language] ? language : 'te-IN';
+  const lang = script.resolveLang(language);
   return {
     id: null,
     workspace_id: null,
@@ -141,8 +126,8 @@ function buildDemoAgent({ language, businessName }) {
     primary_lang: lang,
     fallback_langs: ['hi-IN', 'en-IN'],
     business_name: businessName,
-    greeting: DEMO_GREETINGS[lang],
-    disclosure: DEMO_DISCLOSURES[lang] || DEMO_DISCLOSURES['en-IN'],
+    greeting: script.greeting(lang),
+    disclosure: script.disclosure(lang),
     handoff_number: null,
     direction: 'outbound',
     is_active: true,

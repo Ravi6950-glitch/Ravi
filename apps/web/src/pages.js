@@ -3,8 +3,19 @@
 // host in one command, which is the point for a fast launch.
 
 const brand = require('../../../brand.config');
+const script = require('../../../packages/core/src/voice/script');
 
-const rupees = (paise) => (paise / 100).toLocaleString('en-IN');
+// Plan prices are whole rupees and read better without decimals; a balance or
+// a charge is an amount of money on a bill, so it keeps its paise. Formatting
+// 48650 paise as "486.5" is the one thing a billing column must not do.
+const rupees = (paise) => (paise / 100).toLocaleString('en-IN', {
+  minimumFractionDigits: paise % 100 === 0 ? 0 : 2,
+  maximumFractionDigits: 2,
+});
+
+const money = (paise) => (paise / 100).toLocaleString('en-IN', {
+  minimumFractionDigits: 2, maximumFractionDigits: 2,
+});
 
 // This renders on the server, so without an explicit zone it formats in the
 // container's clock — which is UTC in most hosting. The stat tiles above the
@@ -21,83 +32,170 @@ const layout = ({ title, body, description = brand.tagline }) => `<!doctype html
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title}</title>
 <meta name="description" content="${description}">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700&family=Inter:wght@400;500;600&display=swap">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=Inter:wght@400;500;600&family=Noto+Sans+Devanagari:wght@400;600&family=Noto+Sans+Telugu:wght@400;600&display=swap">
 <style>
+/* A clinical palette: one accent, used sparingly, against a near-neutral
+   ground. Colour carries meaning here rather than decoration, so anything
+   coloured is either an action or a status. */
 :root{
-  --bg:#fbfaf8;--surface:#fff;--surface2:#f2f0ec;--fg:#19201f;--muted:#5f6b69;--line:#e0ddd6;
-  --accent:${brand.colors.accent};--accent-ink:#fff;--good:#1f6b43;--warn:#8a6210;
-  --fd:'Archivo',system-ui,sans-serif;--fb:'Inter',system-ui,sans-serif;
+  --bg:#f7f8f8;--surface:#fff;--sunken:#eef1f0;--fg:#141b1a;--muted:#5b6866;
+  --line:#e2e7e5;--line-soft:#edf0ef;
+  --accent:${brand.colors.accent};--accent-ink:#fff;--accent-wash:#eef5f4;
+  --good:#1a6b45;--warn:#8a6210;--bad:#a32424;
+  --r:8px;--r-sm:5px;
+  --indic:'Noto Sans Devanagari','Noto Sans Telugu';
+  --fd:'Inter Tight',var(--indic),system-ui,-apple-system,sans-serif;
+  --fb:'Inter',var(--indic),system-ui,-apple-system,sans-serif;
+  --gap:clamp(3.5rem,7vw,6.5rem);
 }
 @media(prefers-color-scheme:dark){:root{
-  --bg:#101413;--surface:#171d1c;--surface2:#1f2726;--fg:#e9eeed;--muted:#9aa8a5;--line:#2b3433;
-  --accent:${brand.colors.accentDark};--accent-ink:#08100f;--good:#5fc08c;--warn:#ddb253;
+  --bg:#0e1413;--surface:#151d1b;--sunken:#1c2523;--fg:#e8eeec;--muted:#95a4a1;
+  --line:#28332f;--line-soft:#1f2927;
+  --accent:${brand.colors.accentDark};--accent-ink:#06100f;--accent-wash:#13231f;
+  --good:#5fc08c;--warn:#ddb253;--bad:#ef8e8e;
   color-scheme:dark;
 }}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 var(--fb)}
-.wrap{max-width:1040px;margin:0 auto;padding:0 20px}
-a{color:var(--accent)}
-h1,h2,h3{font-family:var(--fd);letter-spacing:-.015em;margin:0 0 .5rem;text-wrap:balance}
-h1{font-size:clamp(2rem,5.5vw,3.2rem);line-height:1.05}
-h2{font-size:clamp(1.4rem,3.4vw,2rem);line-height:1.15}
-p{margin:0 0 1rem;max-width:64ch}
-nav{border-bottom:1px solid var(--line);background:var(--surface)}
-nav .wrap{display:flex;align-items:center;gap:1.4rem;padding:.9rem 20px;flex-wrap:wrap}
-.logo{font-family:var(--fd);font-weight:700;font-size:1.15rem;text-decoration:none;color:var(--fg)}
-nav a.nl{color:var(--muted);text-decoration:none;font-size:.9rem}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font:400 17px/1.65 var(--fb);-webkit-font-smoothing:antialiased;
+  font-feature-settings:"cv05" 1,"ss01" 1}
+.wrap{max-width:1080px;margin:0 auto;padding-left:max(22px,env(safe-area-inset-left,0px));
+  padding-right:max(22px,env(safe-area-inset-right,0px))}
+.narrow{max-width:760px}
+a{color:var(--accent);text-underline-offset:.18em}
+
+/* Type. Display is tightened and never shouts: the product is asking a doctor
+   to trust it with their patients, so the voice is plain. */
+h1,h2,h3{font-family:var(--fd);letter-spacing:-.022em;margin:0 0 .6rem;text-wrap:balance;font-weight:600}
+h1{font-size:clamp(2.1rem,4.6vw,3.35rem);line-height:1.08;letter-spacing:-.03em}
+h2{font-size:clamp(1.5rem,3vw,2.1rem);line-height:1.18}
+h3{font-size:1.06rem;line-height:1.35}
+p{margin:0 0 1.05rem;max-width:66ch}
+.lede{font-size:clamp(1.08rem,1.8vw,1.26rem);line-height:1.55;color:var(--muted);max-width:54ch}
+.eyebrow{font-family:var(--fb);font-size:.74rem;font-weight:600;letter-spacing:.12em;
+  text-transform:uppercase;color:var(--muted);margin:0 0 1rem}
+.num{font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
+
+/* Chrome */
+nav{border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--surface) 88%,transparent);
+  position:sticky;top:0;z-index:20;backdrop-filter:saturate(1.4) blur(10px)}
+nav .wrap{display:flex;align-items:center;gap:1.6rem;padding-block:.95rem;flex-wrap:wrap}
+.logo{font-family:var(--fd);font-weight:700;font-size:1.12rem;letter-spacing:-.02em;
+  text-decoration:none;color:var(--fg)}
+nav a.nl{color:var(--muted);text-decoration:none;font-size:.92rem;font-weight:500}
 nav a.nl:hover{color:var(--fg)}
 .spacer{flex:1}
-.btn{display:inline-block;background:var(--accent);color:var(--accent-ink);padding:.6rem 1.1rem;
-  border-radius:4px;text-decoration:none;font-weight:600;font-size:.92rem;border:0;cursor:pointer;font-family:var(--fb)}
-.btn.ghost{background:transparent;color:var(--fg);border:1px solid var(--line)}
-section{padding:3rem 0;border-bottom:1px solid var(--line)}
-.hero h1{margin-bottom:1rem}
-.lede{font-size:1.12rem;color:var(--muted);max-width:56ch}
-.row{display:flex;gap:.7rem;flex-wrap:wrap;margin-top:1.4rem}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1rem;margin-top:2.2rem}
-.stat{background:var(--surface);border:1px solid var(--line);border-radius:5px;padding:1rem}
-.stat b{display:block;font-family:var(--fd);font-size:1.6rem;line-height:1}
-.stat span{font-size:.84rem;color:var(--muted)}
-.langs{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:1.2rem}
-.langs span{background:var(--surface2);border:1px solid var(--line);border-radius:99px;
-  padding:.2rem .7rem;font-size:.82rem;color:var(--muted)}
-.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:1.2rem}
-.card{background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:1.3rem;min-width:0}
-.card h3{font-size:1.05rem}
-.card p{font-size:.92rem;color:var(--muted);margin:0}
-.tier{border-top:3px solid var(--accent)}
-.price{font-family:var(--fd);font-size:2rem;line-height:1;margin:.3rem 0}
+.btn{display:inline-block;background:var(--accent);color:var(--accent-ink);
+  padding:.72rem 1.3rem;border-radius:var(--r-sm);text-decoration:none;font-weight:600;
+  font-size:.95rem;border:1px solid transparent;cursor:pointer;font-family:var(--fb);
+  line-height:1.3;transition:opacity .15s}
+.btn:hover{opacity:.9}
+.btn.ghost{background:transparent;color:var(--fg);border-color:var(--line)}
+.btn.ghost:hover{border-color:var(--muted);opacity:1}
+
+/* Rhythm: space does the separating, not boxes. */
+section{padding-block:var(--gap);border-bottom:1px solid var(--line-soft)}
+section:last-of-type{border-bottom:0}
+.hero{padding-block:clamp(3.5rem,8vw,7rem) var(--gap)}
+/* Inner pages start closer to the nav: a title is not a hero. */
+section.top{padding-block:clamp(2.2rem,4.5vw,3.4rem) var(--gap)}
+.hero h1{margin-bottom:1.1rem}
+.row{display:flex;gap:.75rem;flex-wrap:wrap;margin-top:1.8rem;align-items:center}
+
+/* Figures read as evidence, so they are set large, quiet and aligned. */
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));
+  gap:1px;margin-top:3rem;background:var(--line);border:1px solid var(--line);
+  border-radius:var(--r);overflow:hidden}
+.stat{background:var(--surface);padding:1.4rem 1.3rem;min-width:0}
+.stat b{display:block;font-family:var(--fd);font-size:1.85rem;line-height:1.05;
+  font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-bottom:.3rem}
+.stat span{font-size:.85rem;color:var(--muted);line-height:1.4;display:block}
+.langs{display:flex;flex-wrap:wrap;gap:.45rem;margin-top:1.6rem}
+.langs span{background:var(--surface);border:1px solid var(--line);border-radius:99px;
+  padding:.26rem .8rem;font-size:.82rem;color:var(--muted)}
+
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:1.1rem}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
+  padding:1.6rem;min-width:0}
+.card h3{margin-bottom:.45rem}
+.card p{font-size:.95rem;color:var(--muted);margin:0;max-width:none}
+.tier{border-top:2px solid var(--accent)}
+.price{font-family:var(--fd);font-size:2.05rem;line-height:1;margin:.35rem 0;
+  font-weight:600;font-variant-numeric:tabular-nums}
 .price small{font-size:.8rem;color:var(--muted);font-family:var(--fb);font-weight:400}
-ul.ticks{list-style:none;padding:0;margin:.9rem 0 0;font-size:.9rem}
-ul.ticks li{padding-left:1.3rem;position:relative;margin-bottom:.35rem;color:var(--muted)}
-ul.ticks li:before{content:"";position:absolute;left:0;top:.55em;width:.5rem;height:.5rem;
+ul.ticks{list-style:none;padding:0;margin:1rem 0 0;font-size:.92rem}
+ul.ticks li{padding-left:1.4rem;position:relative;margin-bottom:.4rem;color:var(--muted)}
+ul.ticks li:before{content:"";position:absolute;left:0;top:.6em;width:.42rem;height:.42rem;
   border-radius:50%;background:var(--accent)}
-.calc{background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:1.4rem}
-.calc label{display:block;font-size:.85rem;color:var(--muted);margin:.9rem 0 .25rem}
-.calc input{width:100%;padding:.55rem .7rem;border:1px solid var(--line);border-radius:4px;
-  background:var(--bg);color:var(--fg);font:inherit}
-.out{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:1rem;margin-top:1.4rem;
-  padding-top:1.2rem;border-top:1px solid var(--line)}
-.out div b{display:block;font-family:var(--fd);font-size:1.5rem;line-height:1.1}
-.out div span{font-size:.8rem;color:var(--muted)}
-table{width:100%;border-collapse:collapse;font-size:.9rem}
-th,td{text-align:left;padding:.55rem .6rem;border-bottom:1px solid var(--line)}
-th{font-size:.72rem;text-transform:uppercase;letter-spacing:.07em;color:var(--muted)}
+
+/* Forms */
+.calc{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
+  padding:1.7rem}
+.calc label{display:block;font-size:.86rem;color:var(--muted);margin:1.1rem 0 .3rem;font-weight:500}
+.calc label:first-of-type{margin-top:0}
+.calc input,.calc select{width:100%;padding:.68rem .8rem;border:1px solid var(--line);
+  border-radius:var(--r-sm);background:var(--bg);color:var(--fg);font:inherit;
+  font-variant-numeric:tabular-nums;accent-color:var(--accent)}
+.calc input:focus,.calc select:focus{outline:2px solid var(--accent);outline-offset:1px;border-color:transparent}
+.out{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1.2rem;
+  margin-top:1.7rem;padding-top:1.4rem;border-top:1px solid var(--line)}
+.out div b{display:block;font-family:var(--fd);font-size:1.6rem;line-height:1.1;
+  font-weight:600;font-variant-numeric:tabular-nums}
+.out div span{font-size:.82rem;color:var(--muted)}
+
+/* Tables read as records. Numerals align; nothing is decorative. */
+table{width:100%;border-collapse:collapse;font-size:.93rem}
+th,td{text-align:left;padding:.68rem .7rem;border-bottom:1px solid var(--line-soft)}
+th{font-size:.72rem;text-transform:uppercase;letter-spacing:.09em;color:var(--muted);
+  font-weight:600;border-bottom-color:var(--line)}
 td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
-.scroll{overflow-x:auto}.scroll table{min-width:560px}
-.pill{display:inline-block;font-size:.72rem;font-weight:600;padding:.12rem .5rem;border-radius:3px;
-  background:var(--surface2);color:var(--muted)}
+.scroll{overflow-x:auto}.scroll table{min-width:580px}
+.pill{display:inline-block;font-size:.73rem;font-weight:600;padding:.16rem .55rem;
+  border-radius:3px;background:var(--sunken);color:var(--muted)}
 .pill.good{color:var(--good)}.pill.warn{color:var(--warn)}
-footer{padding:2.4rem 0;color:var(--muted);font-size:.85rem}
+
+/* An aside that carries a promise rather than a warning. */
+.note{background:var(--accent-wash);border:1px solid var(--line);border-left:2px solid var(--accent);
+  padding:1rem 1.2rem;border-radius:0 var(--r-sm) var(--r-sm) 0;font-size:.93rem;margin:1.4rem 0}
+.note p:last-child{margin-bottom:0}
+
+/* Utilities. Every page used to carry its own inline styles for these; one
+   definition keeps the five pages on the same rhythm. */
+.mt{margin-top:2.7rem}
+.fine{font-size:.88rem;color:var(--muted)}
+.form{max-width:520px}
+.msg{margin:.95rem 0 0;font-size:.9rem;color:var(--muted);min-height:1.3em}
+.msg.err{color:var(--bad)}
+.msg.ok{color:var(--good)}
+.check{display:flex;gap:.65rem;align-items:flex-start;margin-top:1.2rem;cursor:pointer;
+  font-size:.89rem;line-height:1.45;color:var(--fg)}
+.check input{width:auto;margin-top:.3rem;flex:none}
+
+/* The line the caller actually hears, quoted verbatim. */
+.says{display:grid;gap:1px;background:var(--line);border:1px solid var(--line);
+  border-radius:var(--r);overflow:hidden;margin-top:1.8rem}
+.says div{background:var(--surface);padding:1.25rem 1.4rem}
+.says dfn{display:block;font-style:normal;font-size:.74rem;font-weight:600;
+  letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin-bottom:.5rem}
+.says q{font-size:1.02rem;line-height:1.55;quotes:"\\201C" "\\201D"}
+
+.prose{max-width:68ch}.prose h2{margin-top:2.4rem}
+footer{padding-block:3rem;color:var(--muted);font-size:.88rem;border-top:1px solid var(--line)}
 footer a{color:var(--muted)}
-.note{background:var(--surface2);border-left:3px solid var(--accent);padding:.9rem 1.1rem;
-  border-radius:0 4px 4px 0;font-size:.9rem;margin:1.2rem 0}
-.prose{max-width:68ch}.prose h2{margin-top:2rem}
+footer p{max-width:none}
+@media(max-width:560px){
+  body{font-size:16px}
+  .stats{grid-template-columns:1fr 1fr}
+}
 </style></head><body>
 <nav><div class="wrap">
   <a class="logo" href="/">${brand.name}</a>
   <a class="nl" href="/#how">How it works</a>
   <a class="nl" href="/pricing">Pricing</a>
+  <a class="nl" href="/trust">Trust</a>
   <a class="nl" href="/dashboard">Dashboard</a>
   <span class="spacer"></span>
   <a class="btn" href="/signup">Start free</a>
@@ -119,27 +217,43 @@ ${body}
 
 function landing() {
   const t = brand.pricing.tiers;
+  // Quoted from the module the voice service reads at call time, so the page
+  // cannot promise a line the agent has stopped saying.
+  const says = Object.keys(script.DISCLOSURES).map((tag) => `<div>
+      <dfn>${script.LANG_NAMES[tag]}</dfn>
+      <q lang="${tag}">${script.DISCLOSURES[tag]}</q>
+    </div>`).join('');
   const body = `
 <section class="hero"><div class="wrap">
-  <h1>Answer every call.<br>In the language your customers speak.</h1>
+  <h1>Answer every call.<br>In the language your patients speak.</h1>
   <p class="lede">${brand.name} gives your clinic an AI receptionist that picks up day and night,
-  books appointments, and passes anything urgent straight to your team.</p>
+  books appointments, and hands anything urgent straight to your team.</p>
   <div class="row">
     <a class="btn" href="/signup">Start free with ${brand.pricing.welcomeCoins} coins</a>
     <a class="btn ghost" href="/demo">Hear it call you</a>
   </div>
   <div class="langs">${brand.languages.map((l) => `<span>${l}</span>`).join('')}</div>
   <div class="stats">
-    <div class="stat"><b>${brand.languages.length}</b><span>Indian languages</span></div>
-    <div class="stat"><b>24/7</b><span>Answers day and night</span></div>
-    <div class="stat"><b>&#8377;0</b><span>For calls nobody answers</span></div>
-    <div class="stat"><b>&#8377;${(t[0].paisePerMinute / 100).toFixed(2)}</b><span>Per answered minute, from</span></div>
+    <div class="stat"><b class="num">${brand.languages.length}</b><span>Indian languages, one number</span></div>
+    <div class="stat"><b>24/7</b><span>Picks up day and night</span></div>
+    <div class="stat"><b class="num">&#8377;0</b><span>For a call nobody answers</span></div>
+    <div class="stat"><b class="num">&#8377;${(t[0].paisePerMinute / 100).toFixed(2)}</b><span>Per answered minute, from</span></div>
   </div>
 </div></section>
 
 <section><div class="wrap">
+  <p class="eyebrow">What your patient hears first</p>
+  <h2>It says it is an AI before it says anything else</h2>
+  <p>Word for word, in the language the rest of the call will be held in. This line is part of
+  the call itself, not a prompt you can edit, so nobody can remove it by accident.</p>
+  <div class="says">${says}</div>
+</div></section>
+
+<section><div class="wrap">
+  <p class="eyebrow">The arithmetic</p>
   <h2>What a missed call costs you</h2>
-  <p>Put in your own numbers. Every figure below is worked out from what you enter.</p>
+  <p>Put in your own numbers. Every figure below is worked out from what you enter, not from an
+  average of somebody else's clinic.</p>
   <div class="calc">
     <label for="missed">Calls you miss or return late, each week</label>
     <input id="missed" type="number" min="0" value="25">
@@ -148,43 +262,55 @@ function landing() {
     <label for="value">What one patient is worth to you (&#8377;)</label>
     <input id="value" type="number" min="0" value="5000">
     <div class="out">
-      <div><b id="lost">&#8377;0</b><span>Walking away each month</span></div>
-      <div><b id="cost">&#8377;0</b><span>Cost to answer them all</span></div>
-      <div><b id="ratio">0&times;</b><span>Return on that spend</span></div>
+      <div><b id="lost" class="num">&#8377;0</b><span>Walking away each month</span></div>
+      <div><b id="cost" class="num">&#8377;0</b><span>Cost to answer them all</span></div>
+      <div><b id="ratio" class="num">0&times;</b><span>Return on that spend</span></div>
     </div>
   </div>
   <div class="note">An estimate, not a promise. It assumes about two minutes of talk per call
-  at &#8377;${(t[1].paisePerMinute / 100).toFixed(2)} a minute on ${t[1].label}.</div>
+  at &#8377;${(t[1].paisePerMinute / 100).toFixed(2)} a minute on ${t[1].label}, and that you would
+  have reached everyone who called.</div>
 </div></section>
 
 <section id="how"><div class="wrap">
+  <p class="eyebrow">Setup</p>
   <h2>Live in three steps</h2>
   <div class="grid3">
-    <div class="card"><h3>1. Describe the job</h3>
-      <p>Tell it in plain words who it is speaking to and what to ask. Nothing to code.</p></div>
-    <div class="card"><h3>2. Test it yourself</h3>
-      <p>Talk to your receptionist first. Fix anything you do not like before a patient hears it.</p></div>
-    <div class="card"><h3>3. Switch it on</h3>
-      <p>Point your number at it. Every call appears in your dashboard with a recording and summary.</p></div>
+    <div class="card"><h3>Describe the job</h3>
+      <p>Tell it in plain words who it is speaking to and what to ask. Nothing to code,
+      no scripts to draw out.</p></div>
+    <div class="card"><h3>Test it on yourself</h3>
+      <p>Talk to your own receptionist first. Fix anything you do not like before a patient hears it.</p></div>
+    <div class="card"><h3>Point your number at it</h3>
+      <p>Every call then appears in your dashboard with a recording, a transcript and a summary.</p></div>
   </div>
 </div></section>
 
 <section><div class="wrap">
-  <h2>You stay in control</h2>
+  <p class="eyebrow">Control</p>
+  <h2>Nothing happens that you did not allow</h2>
   <div class="grid3">
-    <div class="card"><h3>It says it is an AI</h3>
-      <p>Every call opens by saying so, and that it may be recorded. This cannot be switched off.</p></div>
     <div class="card"><h3>A person can step in</h3>
-      <p>Anything medical, urgent or a complaint goes to your team with a summary attached.</p></div>
+      <p>Anything medical, urgent or a complaint goes to your team with a summary attached, so the
+      caller never has to start again.</p></div>
+    <div class="card"><h3>No medical advice</h3>
+      <p>The agent books, reschedules, answers hours and directions. It does not diagnose and does
+      not advise on treatment.</p></div>
     <div class="card"><h3>Calls at the right time</h3>
-      <p>Outbound calls only go to people who agreed, inside the hours you allow.</p></div>
+      <p>Outbound calls go only to people who agreed, scrubbed against Do Not Disturb, inside the
+      hours you set.</p></div>
     <div class="card"><h3>Delete anyone's data</h3>
-      <p>Remove a person's details and recordings on request. They are never called again.</p></div>
+      <p>Remove a person's details and recordings on request. Their number joins a suppression list
+      that survives future uploads.</p></div>
   </div>
+  <div class="row"><a class="btn ghost" href="/trust">How this is handled, in detail</a></div>
 </div></section>
 
 <section><div class="wrap">
-  <h2>Plans from &#8377;${rupees(brand.pricing.plans[0].pricePaise)} a month</h2>
+  <p class="eyebrow">Price</p>
+  <h2>You pay for answered minutes</h2>
+  <p>Plans from &#8377;${rupees(brand.pricing.plans[0].pricePaise)} a month. A call that rings out,
+  goes busy or fails costs nothing.</p>
   <div class="grid3">
     ${t.map((x) => `<div class="card tier">
       <h3>${x.label}</h3>
@@ -226,7 +352,7 @@ function landing() {
 function pricing() {
   const { tiers, plans, numberPaisePerMonth, welcomeCoins } = brand.pricing;
   const body = `
-<section><div class="wrap">
+<section class="top"><div class="wrap">
   <h1>Pricing</h1>
   <p class="lede">You pay for answered minutes only. No setup fee, no contract, nothing auto-debited.</p>
   <div class="row">
@@ -235,7 +361,7 @@ function pricing() {
     <span class="pill good">Coins do not expire</span>
   </div>
 
-  <h2 style="margin-top:2.4rem">Monthly plans</h2>
+  <h2 class="mt">Monthly plans</h2>
   <div class="scroll"><table>
     <thead><tr><th>Plan</th><th class="n">Price</th><th class="n">Coins</th><th class="n">Numbers</th><th class="n">Approx. minutes on ${tiers[1].label}</th></tr></thead>
     <tbody>${plans.map((p) => `<tr>
@@ -246,17 +372,17 @@ function pricing() {
       <td class="n">${Math.floor((p.coins * 100) / tiers[1].paisePerMinute).toLocaleString('en-IN')}</td>
     </tr>`).join('')}</tbody>
   </table></div>
-  <p style="font-size:.88rem;color:var(--muted)">A plan's price becomes coins for calls and covers its
+  <p class="fine">A plan's price becomes coins for calls and covers its
   numbers for 30 days. Unused coins stay in your account.</p>
 
-  <h2 style="margin-top:2.4rem">Price per minute</h2>
+  <h2 class="mt">Price per minute</h2>
   <div class="grid3">
     ${tiers.map((x) => `<div class="card tier"><h3>${x.label}</h3>
       <div class="price">&#8377;${(x.paisePerMinute / 100).toFixed(2)} <small>/ answered minute</small></div>
       <p>Best for: ${x.best}</p></div>`).join('')}
   </div>
 
-  <h2 style="margin-top:2.4rem">Everything on the bill</h2>
+  <h2 class="mt">Everything on the bill</h2>
   <div class="scroll"><table>
     <tbody>
       <tr><td>Answered minutes</td><td class="n">&#8377;${(tiers[0].paisePerMinute / 100).toFixed(2)} to &#8377;${(tiers[2].paisePerMinute / 100).toFixed(2)} / min</td></tr>
@@ -276,18 +402,18 @@ function pricing() {
 
 function dashboard({ balancePaise = 0, calls = [], stats = {} }) {
   const body = `
-<section><div class="wrap">
+<section class="top"><div class="wrap">
   <h1>Today</h1>
   <div class="stats">
-    <div class="stat"><b>${stats.total || 0}</b><span>Calls today</span></div>
-    <div class="stat"><b>${stats.booked || 0}</b><span>Appointments booked</span></div>
-    <div class="stat"><b>${stats.handoff || 0}</b><span>Passed to your team</span></div>
-    <div class="stat"><b>&#8377;${rupees(balancePaise)}</b><span>Coin balance</span></div>
+    <div class="stat" data-stat="total"><b class="num">${stats.total || 0}</b><span>Calls today</span></div>
+    <div class="stat" data-stat="booked"><b class="num">${stats.booked || 0}</b><span>Appointments booked</span></div>
+    <div class="stat" data-stat="handoff"><b class="num">${stats.handoff || 0}</b><span>Passed to your team</span></div>
+    <div class="stat" data-stat="balance"><b class="num">&#8377;${money(balancePaise)}</b><span>Coin balance</span></div>
   </div>
   ${balancePaise < 10000 ? `<div class="note"><strong>Low balance.</strong>
     New calls stop when the balance will not cover a minute. <a href="/recharge">Add coins</a>.</div>` : ''}
 
-  <h2 style="margin-top:2.4rem">Recent calls</h2>
+  <h2 class="mt">Recent calls</h2>
   ${calls.length === 0 ? `<div class="card"><h3>No calls yet</h3>
     <p>Once your number is pointed at ${brand.name}, every call appears here with a recording,
     a transcript and what was agreed.</p></div>` : `<div class="scroll"><table>
@@ -299,7 +425,7 @@ function dashboard({ balancePaise = 0, calls = [], stats = {} }) {
       <td>${c.detected_lang || '&mdash;'}</td>
       <td><span class="pill ${c.outcome === 'booked' ? 'good' : c.outcome === 'handoff' ? 'warn' : ''}">${c.outcome || c.status}</span></td>
       <td class="n">${c.answered_seconds}s</td>
-      <td class="n">${Number(c.billed_paise) === 0 ? 'Free' : '&#8377;' + rupees(c.billed_paise)}</td>
+      <td class="n">${Number(c.billed_paise) === 0 ? 'Free' : '&#8377;' + money(c.billed_paise)}</td>
     </tr>`).join('')}</tbody></table></div>`}
 </div></section>`;
   return layout({ title: `Dashboard — ${brand.name}`, body });
@@ -309,12 +435,12 @@ function dashboard({ balancePaise = 0, calls = [], stats = {} }) {
 
 function demo() {
   const body = `
-<section><div class="wrap">
+<section class="top"><div class="wrap">
   <h1>Hear it call you</h1>
   <p class="lede">Put in your number and ${brand.name} will ring you in a few seconds,
   in the language you choose. It is the same agent your patients would reach.</p>
 
-  <div class="calc" style="max-width:520px">
+  <div class="calc form">
     <form id="demoForm" autocomplete="on">
       <label for="dphone">Your mobile number</label>
       <input id="dphone" name="phone" type="tel" inputmode="numeric"
@@ -324,20 +450,19 @@ function demo() {
       <input id="dbiz" name="business" type="text" placeholder="Sunrise Clinic" maxlength="60">
 
       <label for="dlang">Language</label>
-      <select id="dlang" name="language"
-        style="width:100%;padding:.55rem .7rem;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--fg);font:inherit">
+      <select id="dlang" name="language">
         <option value="te-IN">Telugu</option>
         <option value="hi-IN">Hindi</option>
         <option value="en-IN">English</option>
       </select>
 
-      <label style="display:flex;gap:.6rem;align-items:flex-start;margin-top:1.1rem;cursor:pointer">
-        <input id="down" name="own" type="checkbox" style="width:auto;margin-top:.3rem" required>
-        <span style="font-size:.88rem;color:var(--fg)">This is my own number and I am asking to be called.</span>
+      <label class="check">
+        <input id="down" name="own" type="checkbox" required>
+        <span>This is my own number and I am asking to be called.</span>
       </label>
 
       <div class="row"><button class="btn" type="submit" id="dbtn">Call me now</button></div>
-      <p id="dmsg" role="status" aria-live="polite" style="margin:.9rem 0 0;font-size:.9rem"></p>
+      <p id="dmsg" class="msg" role="status" aria-live="polite"></p>
     </form>
   </div>
 
@@ -351,7 +476,7 @@ function demo() {
   var f=document.getElementById('demoForm'),
       m=document.getElementById('dmsg'),
       b=document.getElementById('dbtn');
-  function say(t,c){ m.textContent=t; m.style.color = c==='err' ? '#a32020' : (c==='ok' ? 'var(--good)' : 'var(--muted)'); }
+  function say(t,c){ m.textContent=t; m.className = 'msg' + (c ? ' ' + c : ''); }
   f.addEventListener('submit', function(e){
     e.preventDefault();
     if(!document.getElementById('down').checked){ say('Please confirm this is your own number.','err'); return; }
@@ -381,12 +506,12 @@ function demo() {
 
 function signup() {
   const body = `
-<section><div class="wrap">
+<section class="top"><div class="wrap">
   <h1>Start free</h1>
   <p class="lede">Sign in with your mobile number. New accounts get
   ${brand.pricing.welcomeCoins} coins to make test calls. No card needed.</p>
 
-  <div class="calc" style="max-width:460px">
+  <div class="calc form">
     <form id="step1">
       <label for="sphone">Mobile number</label>
       <input id="sphone" name="phone" type="tel" inputmode="numeric"
@@ -406,7 +531,7 @@ function signup() {
       </div>
     </form>
 
-    <p id="smsg" role="status" aria-live="polite" style="margin:.9rem 0 0;font-size:.9rem"></p>
+    <p id="smsg" class="msg" role="status" aria-live="polite"></p>
   </div>
 </div></section>
 
@@ -415,7 +540,7 @@ function signup() {
   var s1=document.getElementById('step1'), s2=document.getElementById('step2'),
       m=document.getElementById('smsg'), sb=document.getElementById('sbtn'),
       vb=document.getElementById('vbtn');
-  function say(t,c){ m.textContent=t; m.style.color = c==='err' ? '#a32020' : (c==='ok' ? 'var(--good)' : 'var(--muted)'); }
+  function say(t,c){ m.textContent=t; m.className = 'msg' + (c ? ' ' + c : ''); }
   function post(url,data){
     return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
       .then(function(r){ return r.json().then(function(j){ return {s:r.status,j:j}; }); });
@@ -548,8 +673,8 @@ function policy(kind) {
   if (!doc) return null;
   return layout({
     title: `${doc.title} — ${brand.name}`,
-    body: `<section><div class="wrap"><div class="prose">${doc.html}</div></div></section>`,
+    body: `<section class="top"><div class="wrap"><div class="prose">${doc.html}</div></div></section>`,
   });
 }
 
-module.exports = { layout, landing, pricing, dashboard, demo, signup, policy, rupees };
+module.exports = { layout, landing, pricing, dashboard, demo, signup, policy, rupees, money };

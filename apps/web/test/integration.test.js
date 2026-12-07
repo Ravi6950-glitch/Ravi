@@ -330,7 +330,10 @@ test('"today" is cut on the customer clock, not the server\'s', async () => {
 
   const res = await fetch(`${base}/dashboard`, { headers: { cookie: sid } });
   const html = await res.text();
-  const today = html.match(/<b>(\d+)<\/b><span>Calls today/);
+  // Keyed on data-stat, not on markup adjacency: the earlier pattern needed the
+  // <b> and the <span> to stay touching, so a restyle of the tile broke a test
+  // about timezones.
+  const today = html.match(/data-stat="total"[^>]*>\s*<b[^>]*>(\d+)</);
   assert.ok(today, 'the dashboard should show a calls-today figure');
   assert.strictEqual(today[1], '1',
     'only the call after Indian midnight counts as today');
