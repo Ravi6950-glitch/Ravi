@@ -12,7 +12,8 @@ databases:
   - name: vaanisetu-db
     databaseName: vaanisetu
     user: vaanisetu
-    plan: basic-256mb        # ↑ before launch; the free tier expires after 30 days
+    plan: free               # free Postgres is DELETED 30 days after creation.
+                             # Move to basic-256mb before you have a real signup.
     postgresMajorVersion: "16"
     ipAllowList: []          # reachable only from inside the Render network
 
@@ -22,14 +23,17 @@ services:
     name: vaanisetu-web
     runtime: docker
     dockerfilePath: ./Dockerfile
-    plan: starter            # the free plan sleeps, which loses sign-in SMS
+    plan: free               # sleeps after ~15 min idle: the next visitor waits
+                             # ~50s and a sign-in SMS can time out. Starter to fix.
     region: singapore        # nearest to Indian callers; latency is the product
     healthCheckPath: /health
-    # Runs on every deploy, before the new instance takes traffic. Preflight
-    # refuses settings that only fail on a live call; the migration runner
-    # records what it has applied, so it is a no-op on a redeploy.
-    preDeployCommand: node tools/preflight.js --web && node packages/db/migrate.js
-    dockerCommand: node apps/web/src/server.js
+    # Preflight refuses settings that only fail on a live call; the migration
+    # runner records what it has applied, so it is a no-op on a restart. These
+    # run in the start command rather than preDeployCommand because free
+    # instances do not run pre-deploy commands — move them back to
+    # preDeployCommand when this moves to a paid plan, so a failed migration
+    # stops the deploy instead of crash-looping the new instance.
+    dockerCommand: node tools/preflight.js --web && node packages/db/migrate.js && node apps/web/src/server.js
     envVars:
       - key: DATABASE_URL
         fromDatabase: { name: vaanisetu-db, property: connectionString }
@@ -73,11 +77,11 @@ services:
     name: vaanisetu-voice
     runtime: docker
     dockerfilePath: ./Dockerfile
-    plan: starter            # must NOT sleep: a sleeping bridge drops the call
+    plan: free               # MUST become starter before taking a real call:
+                             # a sleeping bridge drops whoever is on the line.
     region: singapore
     healthCheckPath: /health
-    preDeployCommand: node tools/preflight.js --voice
-    dockerCommand: node apps/voice/src/server.js
+    dockerCommand: node tools/preflight.js --voice && node apps/voice/src/server.js
     envVars:
       - key: DATABASE_URL
         fromDatabase: { name: vaanisetu-db, property: connectionString }
@@ -116,7 +120,7 @@ envVarGroups:
       - key: BRAND_NAME
         value: Vaani Setu
       - key: BRAND_TAGLINE
-        value: The receptionist who never misses a call
+        value: "Every call answered, in your patient's own language"
       - key: BRAND_DOMAIN
         value: vaanisetu.in
       - key: BRAND_EMAIL
