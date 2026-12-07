@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Answer XML for a one-way demo call.
+
+  The conversational demo needs Plivo to hold a WebSocket open to the voice
+  service, which means that service has to be publicly reachable. This file is
+  the fallback for before that exists: the carrier fetches it, plays the real
+  synthesised greeting, and hangs up. The caller hears the actual voice on an
+  actual phone; they just cannot talk back to it.
+-->
+<Response>
+  <Play>https://raw.githubusercontent.com/Ravi6950-glitch/Ravi/claude/trusting-sagan-k3zkk3/demo-assets/growx-media-answer.wav</Play>
+</Response>
