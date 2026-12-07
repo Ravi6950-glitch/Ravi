@@ -147,6 +147,26 @@ async function takeBody(req, res, { raw = false } = {}) {
   }
 }
 
+/**
+ * Record a refused sign-in attempt.
+ *
+ * Without this, a refusal is invisible: "nobody asked for a code" and "we
+ * turned someone away" look identical in the logs, and a run of wrong codes
+ * against one number leaves no trace at all. What goes in the line is the
+ * decision and why — never the code itself, never the full number (masked
+ * only), and never the IP, which is already in otp_challenge for the
+ * rate limiter's own use.
+ */
+function logRefusal(stage, out) {
+  const parts = ['[otp-refused]', stage, `status=${out.status}`];
+  if (out.reason) parts.push(`reason=${out.reason}`);
+  if (out.rule) parts.push(`rule=${out.rule}`);
+  if (out.retryAfterSec) parts.push(`retryAfterSec=${out.retryAfterSec}`);
+  if (typeof out.attempts === 'number') parts.push(`attempts=${out.attempts}`);
+  parts.push(`phone=${out.phone ? maskPhone(out.phone) : 'unparseable'}`);
+  console.warn(parts.join(' '));
+}
+
 async function loadDashboard(workspaceId) {
   if (DEMO) return SAMPLE;
   const [{ rows: w }, { rows: calls }, { rows: s }] = await Promise.all([
@@ -227,6 +247,7 @@ const server = http.createServer(async (req, res) => {
         phoneInput: body.phone, ip: clientIp(req), secret: OTP_SECRET,
       });
       if (!out.ok) {
+        logRefusal('send', out);
         return json(res, out.status, { error: out.error },
           out.retryAfterSec ? { 'Retry-After': String(out.retryAfterSec) } : {});
       }
@@ -256,7 +277,10 @@ const server = http.createServer(async (req, res) => {
         phoneInput: body.phone, code: body.code,
         businessName: body.business, secret: OTP_SECRET,
       });
-      if (!out.ok) return json(res, out.status, { error: out.error });
+      if (!out.ok) {
+        logRefusal('verify', out);
+        return json(res, out.status, { error: out.error });
+      }
 
       return json(res, 200, { ok: true, isNewAccount: out.isNewAccount }, {
         'Set-Cookie': sessionLib.buildCookie(out.token, { secure: SECURE_COOKIES }),

@@ -25,7 +25,11 @@ let logged = [];
 // The server logs the OTP when no SMS provider is configured. That log is the
 // only place the plain code exists, which is the point.
 const origInfo = console.info;
+const origWarn = console.warn;
 console.info = (...a) => { logged.push(a.join(' ')); };
+// Refusals go to warn. Captured too, so the tests below can assert on what a
+// refused attempt leaves behind — and on what it must not leak.
+console.warn = (...a) => { logged.push(a.join(' ')); };
 
 test.before(async () => {
   await new Promise((r) => server.listen(0, r));
@@ -33,6 +37,7 @@ test.before(async () => {
 });
 test.after(async () => {
   console.info = origInfo;
+  console.warn = origWarn;
   await new Promise((r) => server.close(r));
   await pool.end();
 });
@@ -63,6 +68,10 @@ function codeFromLog() {
   const line = logged.find((l) => l.includes('[otp]'));
   const m = line && line.match(/code=(\d{6})/);
   return m ? m[1] : null;
+}
+
+function refusals() {
+  return logged.filter((l) => l.includes('[otp-refused]'));
 }
 
 // ------------------------------------------------------------------ otp
@@ -160,6 +169,59 @@ test('sms pumping is rate limited with Retry-After', async () => {
   for (let i = 0; i < 6; i++) last = await post('/api/auth/otp/send', { phone: PHONE });
   assert.strictEqual(last.status, 429);
   assert.ok(Number(last.headers.get('retry-after')) > 0, 'Retry-After should be set');
+});
+
+// ------------------------------------------------- refusals leave a trace
+
+test('a rate-limited send is logged with the rule that stopped it', async () => {
+  for (let i = 0; i < 6; i++) await post('/api/auth/otp/send', { phone: PHONE });
+
+  const lines = refusals();
+  assert.strictEqual(lines.length, 1, 'exactly the refused attempt should be logged');
+  const line = lines[0];
+  assert.match(line, /\bsend\b/);
+  assert.match(line, /status=429/);
+  assert.match(line, /rule=perPhonePerHour/);
+  assert.match(line, /retryAfterSec=[1-9]/);
+  // Masked, so the log identifies the number without printing it.
+  assert.match(line, /phone=\+91 98xxx xx10/);
+  assert.ok(!line.includes('9876543210'), 'the full number must never be logged');
+});
+
+test('a wrong code is logged with the attempt count, and never the code', async () => {
+  await post('/api/auth/otp/send', { phone: PHONE });
+  const real = codeFromLog();
+  const wrong = real === '000000' ? '111111' : '000000';
+  await post('/api/auth/otp/verify', { phone: PHONE, code: wrong });
+
+  const lines = refusals();
+  assert.strictEqual(lines.length, 1);
+  assert.match(lines[0], /\bverify\b/);
+  assert.match(lines[0], /reason=WRONG_CODE/);
+  assert.match(lines[0], /attempts=1/);
+  assert.ok(!lines[0].includes(real), 'the real code must never reach the log');
+  assert.ok(!lines[0].includes(wrong), 'the attempted code must never reach the log');
+});
+
+test('five wrong codes leave five lines, so a brute force attempt is visible', async () => {
+  await post('/api/auth/otp/send', { phone: PHONE });
+  const wrong = codeFromLog() === '000000' ? '111111' : '000000';
+  for (let i = 0; i < 5; i++) await post('/api/auth/otp/verify', { phone: PHONE, code: wrong });
+
+  const lines = refusals();
+  assert.strictEqual(lines.length, 5);
+  assert.match(lines[4], /attempts=5/);
+});
+
+test('an unparseable number is logged without any number at all', async () => {
+  await post('/api/auth/otp/send', { phone: '12345' });
+
+  const lines = refusals();
+  assert.strictEqual(lines.length, 1);
+  assert.match(lines[0], /reason=INVALID_NUMBER/);
+  // The input is arbitrary text the user typed; it is not echoed back.
+  assert.match(lines[0], /phone=unparseable/);
+  assert.ok(!lines[0].includes('12345'));
 });
 
 // ------------------------------------------------------------------ sessions

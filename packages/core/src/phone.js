@@ -30,7 +30,7 @@ function isValidIndianMobile(e164) {
   return typeof e164 === 'string' && E164_IN.test(e164);
 }
 
-/** Mask for display and logs: +91 98xxx xx210. Never log a full number. */
+/** Mask for display and logs: +91 98xxx xx10 — last two digits only. Never log a full number. */
 function maskPhone(e164) {
   if (!isValidIndianMobile(e164)) return 'invalid';
   const d = e164.slice(3);

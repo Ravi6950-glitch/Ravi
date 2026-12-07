@@ -29,7 +29,11 @@ async function recentSendTimes(pool, { phone, ip }) {
  */
 async function sendOtp(pool, { phoneInput, ip, secret, now = Date.now() }) {
   const phone = normaliseIndianMobile(phoneInput);
-  if (!phone) return { ok: false, status: 400, error: 'Enter a valid Indian mobile number.' };
+  // `reason` is for the log line, never for the browser: the caller refuses
+  // with `error` and records `reason`. No phone here — the input was unparseable.
+  if (!phone) {
+    return { ok: false, status: 400, reason: 'INVALID_NUMBER', error: 'Enter a valid Indian mobile number.' };
+  }
 
   const history = await recentSendTimes(pool, { phone, ip });
   const gate = checkAll([
@@ -40,7 +44,7 @@ async function sendOtp(pool, { phoneInput, ip, secret, now = Date.now() }) {
 
   if (!gate.allowed) {
     return {
-      ok: false, status: 429, rule: gate.rule,
+      ok: false, status: 429, reason: 'RATE_LIMITED', rule: gate.rule, phone,
       retryAfterSec: Math.ceil(gate.retryAfterMs / 1000),
       error: 'Too many codes requested. Try again a little later.',
     };
@@ -61,7 +65,9 @@ async function sendOtp(pool, { phoneInput, ip, secret, now = Date.now() }) {
  */
 async function verifyOtp(pool, { phoneInput, code, businessName, secret, now = Date.now() }) {
   const phone = normaliseIndianMobile(phoneInput);
-  if (!phone) return { ok: false, status: 400, error: 'Enter a valid Indian mobile number.' };
+  if (!phone) {
+    return { ok: false, status: 400, reason: 'INVALID_NUMBER', error: 'Enter a valid Indian mobile number.' };
+  }
 
   const { rows } = await pool.query(
     `SELECT id, code_hash, expires_at, attempts, consumed_at
@@ -98,7 +104,10 @@ async function verifyOtp(pool, { phoneInput, code, businessName, secret, now = D
       MALFORMED: 'Enter the six-digit code.',
       WRONG_CODE: 'That code is not right.',
     };
-    return { ok: false, status: 400, reason: result.reason, error: messages[result.reason] || 'Could not sign you in.' };
+    return {
+      ok: false, status: 400, reason: result.reason, phone, attempts: result.attempts,
+      error: messages[result.reason] || 'Could not sign you in.',
+    };
   }
 
   const { rows: provisioned } = await pool.query(
