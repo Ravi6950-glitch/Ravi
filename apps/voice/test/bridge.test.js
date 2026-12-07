@@ -217,6 +217,10 @@ test('a transfer ends the call and reports the handoff number', async () => {
 
   assert.strictEqual(transfers.length, 1);
   assert.strictEqual(transfers[0].to, '+919000000000');
+
+  // The call is handed over only once "let me put you through" has played, so
+  // the teardown trails the transfer event rather than racing it.
+  for (let i = 0; i < 60 && finished.length === 0; i++) await tick(25);
   assert.strictEqual(finished.length, 1);
   assert.strictEqual(bridge.outcome, 'handoff');
 });
@@ -665,4 +669,92 @@ test('a caller talking while the model is still writing does not cancel their re
 
   assert.ok(tts.calls.slice(before).some((c) => c.text.includes('open till eight')),
     'the reply was abandoned because the pause before it was treated as the agent speaking');
+});
+
+test('the call is not torn down until the closing line has played', async () => {
+  const ws = new FakeWs(), stt = new FakeStt();
+  // Four sentences, 1.1s of audio each: 4.4s of speech, comfortably past the
+  // fixed grace period this replaced, so the test can tell them apart.
+  const tts = {
+    async synthesize({ text }) {
+      const samples = new Int16Array(16000 * 1.1);
+      return { pcm: Buffer.from(samples.buffer), sampleRate: 16000, chars: text.length, ms: 10 };
+    },
+  };
+  const closing = 'Thank you for calling. Your slot is confirmed for Tuesday. '
+    + 'You will get an SMS shortly. Have a good day.';
+  const llm = {
+    async reply() {
+      return {
+        text: closing, tail: closing, ms: 10,
+        toolCalls: [{ id: 'c1', type: 'function',
+          function: { name: 'end_call', arguments: '{"outcome":"booked"}' } }],
+      };
+    },
+  };
+
+  const bridge = new CallBridge({
+    ws, agent: agentFixture({ greeting: 'Hi.', disclosure: 'AI.' }),
+    businessName: 'Clinic', stt, tts, llm,
+    logger: { info() {}, error() {}, warn() {} },
+  });
+  let finishedAt = null;
+  bridge.on('finished', () => { finishedAt = Date.now(); });
+  bridge.start();
+  startCall(ws);
+  await tick(900);                                    // opening line clear
+
+  const framesBefore = ws.events('playAudio').length;
+  bridge.pendingCallerText = 'thanks, bye';
+  const startedAt = Date.now();
+  await bridge.respond();
+
+  const closingMs = ws.events('playAudio').slice(framesBefore)
+    .reduce((a, m) => a + Buffer.from(m.media.payload, 'base64').length / 8, 0);
+  assert.ok(closingMs > 4000, `closing line should be long enough to test: ${closingMs}ms`);
+
+  for (let i = 0; i < 200 && finishedAt === null; i++) await tick(25);
+  assert.ok(finishedAt, 'the call never ended');
+  assert.ok(finishedAt - startedAt >= closingMs,
+    `hung up ${Math.round(closingMs - (finishedAt - startedAt))}ms before the closing `
+    + 'line finished: the caller is cut off mid-sentence');
+});
+
+test('a transfer waits for its line before handing the call over', async () => {
+  const ws = new FakeWs(), stt = new FakeStt();
+  const tts = {
+    async synthesize({ text }) {
+      const samples = new Int16Array(16000 * 0.8);     // 800ms per sentence
+      return { pcm: Buffer.from(samples.buffer), sampleRate: 16000, chars: text.length, ms: 10 };
+    },
+  };
+  const llm = {
+    async reply() {
+      return { text: '', tail: '', ms: 10,
+        toolCalls: [{ id: 'c1', type: 'function',
+          function: { name: 'transfer_to_human', arguments: '{"reason":"medical"}' } }] };
+    },
+  };
+  const bridge = new CallBridge({
+    ws, agent: agentFixture({ greeting: 'Hi.', disclosure: 'AI.' }),
+    businessName: 'Clinic', stt, tts, llm,
+    logger: { info() {}, error() {}, warn() {} },
+  });
+  let finishedAt = null;
+  bridge.on('finished', () => { finishedAt = Date.now(); });
+  bridge.start();
+  startCall(ws);
+  await tick(900);
+
+  const framesBefore = ws.events('playAudio').length;
+  bridge.pendingCallerText = 'I have chest pain';
+  const startedAt = Date.now();
+  await bridge.respond();
+  for (let i = 0; i < 200 && finishedAt === null; i++) await tick(25);
+
+  const lineMs = ws.events('playAudio').slice(framesBefore)
+    .reduce((a, m) => a + Buffer.from(m.media.payload, 'base64').length / 8, 0);
+  assert.ok(lineMs > 700, `transfer line should have real audio: ${lineMs}ms`);
+  assert.ok(finishedAt && finishedAt - startedAt >= lineMs,
+    'the line was cut off: the caller is moved before being told they are being moved');
 });

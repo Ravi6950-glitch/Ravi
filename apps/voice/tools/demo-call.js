@@ -352,7 +352,11 @@ async function send(ws, kind, ms) {
     }
   }
 
-  await sleep(300);          // let the last reply finish before hanging up
+  // Hear the agent out before hanging up. A fixed pause cut the closing line
+  // off mid-sentence, because a reply is sent a sentence at a time now: the
+  // first one arriving is not the reply being over.
+  await waitForSilence();
+  await sleep(200);
   ws.send(JSON.stringify({ event: 'stop' }));
   log('->', 'stop');
   await sleep(400);

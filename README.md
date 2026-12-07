@@ -35,12 +35,12 @@ apps/web/              storefront, dashboard, Razorpay webhook (no build step)
 ```bash
 cp .env.example .env          # fill in the keys
 npm install
-npm test                      # 138 tests, no network, keys or database needed
+npm test                      # 140 tests, no network, keys or database needed
 
 npm run db:load               # schema + migrations
 
 # The wallet is enforced in SQL, so those invariants are tested against a real
-# server. With a database pointed at, the same command runs 170.
+# server. With a database pointed at, the same command runs 172.
 TEST_DATABASE_URL="$DATABASE_URL" npm test
 npm run db:verify             # the same invariants, straight through psql
 
@@ -130,6 +130,9 @@ Two things that decide whether a call feels human, both in
   people; past ~1.2s callers say "hello?" and the call falls apart.
 - **Barge-in** stops playback and sends `clearAudio` when the caller interrupts.
   Without the carrier-side flush the agent keeps talking for seconds after.
+- **Hanging up** waits for the audio already handed to the carrier to finish
+  playing (`waitForPlayback`). A fixed grace period cut long closing lines off
+  mid-sentence and left dead air after short ones.
 
 ## Hearing a call without a carrier
 

@@ -54,6 +54,7 @@ class CallBridge extends EventEmitter {
     this.closingTurn = false;
     this.speakGen = 0;
     this.committed = false;
+    this.playbackEndsAt = 0;
     this.abort = null;
 
     this.streamId = null;
@@ -264,13 +265,13 @@ class CallBridge extends EventEmitter {
         this.outcome = 'handoff';
         await this.speak('Let me put you through to one of our team. One moment.', 'agent');
         this.emit('transfer', { reason: args.reason, to: this.agent.handoff_number });
+        await this.waitForPlayback();
         this.finish('transferred');
         return;
       } else if (name === 'end_call') {
         this.outcome = args.outcome || 'completed';
         this.emit('hangup_requested', args);
-        // Let the closing line finish playing before tearing the call down.
-        setTimeout(() => this.finish('agent_ended'), 2500);
+        this.waitForPlayback().then(() => this.finish('agent_ended'));
       }
       this.pushMessage({
         role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: true }),
@@ -315,6 +316,10 @@ class CallBridge extends EventEmitter {
         if (st.firstSentAt === null) st.firstSentAt = Date.now();
         st.said.push(part);
         this.sendAudio(audio.modelPcmToCarrierFrame(pcm, sampleRate));
+        // Audio queues behind whatever is already playing, so the carrier is
+        // busy until the whole utterance has run. Anything that ends the call
+        // has to wait for this, or it hangs up on the caller mid-sentence.
+        this.playbackEndsAt = st.firstSentAt + st.spokenMs;
       } catch (err) {
         this.log.error('[tts]', err.message);
       }
@@ -367,6 +372,20 @@ class CallBridge extends EventEmitter {
     await turn.done({ text, llmMs });
   }
 
+  /**
+   * Wait until the carrier has played out the audio it has been handed, plus a
+   * short tail so the last word is not clipped. A fixed pause was wrong in both
+   * directions: it cut long closing lines off mid-sentence, and left dead air
+   * after short ones.
+   */
+  waitForPlayback(tailMs = 250) {
+    // Bounded, so a runaway reply cannot hold a line open indefinitely. The
+    // model's token limit keeps real replies far inside this.
+    const MAX_WAIT_MS = 15000;
+    const left = Math.min(MAX_WAIT_MS, Math.max(0, this.playbackEndsAt - Date.now()) + tailMs);
+    return new Promise((resolve) => setTimeout(resolve, left));
+  }
+
   sendAudio(mulawBuf) {
     if (this.ws.readyState !== 1) return;
     this.ws.send(JSON.stringify({
@@ -383,6 +402,7 @@ class CallBridge extends EventEmitter {
     if (this.abort) this.abort.abort();
     // Chunks still being synthesised belong to the utterance being interrupted.
     this.speakGen++;
+    this.playbackEndsAt = Date.now();
     this.agentSpeaking = false;
     this.detector.setAgentSpeaking(false);
     if (this.ws.readyState === 1) {
