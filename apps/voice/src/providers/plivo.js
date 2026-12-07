@@ -5,7 +5,9 @@
 // beyond what is here. Auth is HTTP Basic with the auth id and token.
 // Docs: https://www.plivo.com/docs/voice/api/call
 
-const BASE = 'https://api.plivo.com/v1/Account';
+// Overridable so the whole path up to the carrier can be exercised against a
+// stand-in, the same way the speech endpoints are.
+const BASE = process.env.PLIVO_API_BASE || 'https://api.plivo.com/v1/Account';
 
 class PlivoError extends Error {
   constructor(message, status, body) {
