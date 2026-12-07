@@ -269,6 +269,12 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 .conv-foot{display:flex;gap:.7rem;align-items:center;flex-wrap:wrap;
   padding:.85rem 1.1rem;border-top:1px solid var(--line);background:var(--sunken)}
 .conv-foot .fine{margin:0}
+/* The sound toggle reads as a state, not an action, so it carries the haldi
+   dot when it is on and goes quiet when it is off. */
+.conv-foot .snd[aria-pressed="true"]:before{content:"";width:.5rem;height:.5rem;
+  border-radius:50%;background:var(--warm);display:inline-block;margin-right:.45rem;
+  vertical-align:middle}
+.conv-foot .snd[aria-pressed="false"]{color:var(--muted)}
 
 .prose{max-width:68ch}.prose h2{margin-top:2.4rem}
 .mt{margin-top:2.7rem}
@@ -341,9 +347,31 @@ function turnsMarkup(call) {
   }).join('\n');
 }
 
+// Real durations and filenames for the spoken demo, written by
+// tools/make-demo-audio.js. Absent in a checkout that has not generated them:
+// the demo then plays silently on the estimated timings, which is how it
+// behaved before there was any audio at all.
+let AUDIO = null;
+try {
+  // eslint-disable-next-line global-require
+  AUDIO = require('../public/demo-audio/manifest.json');
+} catch { AUDIO = null; }
+
 function conversationDemo({ id = 'conv' } = {}) {
   const calls = {};
-  for (const lang of sample.LANGS) calls[lang] = sampleCall(lang);
+  for (const lang of sample.LANGS) {
+    const call = sampleCall(lang);
+    const clips = AUDIO && AUDIO[lang];
+    if (clips && clips.length === call.turns.length) {
+      // The recording is the truth about how long a line takes to say, so it
+      // replaces the character-count estimate for both the written and the
+      // spoken demo. They now run at exactly the same pace.
+      call.turns = call.turns.map((t, i) => ({
+        ...t, ms: clips[i].ms, audio: `/demo-audio/${clips[i].file}`,
+      }));
+    }
+    calls[lang] = call;
+  }
 
   // Embedded as data rather than markup: the player writes each turn out one
   // at a time, so the page cannot show the ending before the beginning.
@@ -371,9 +399,14 @@ function conversationDemo({ id = 'conv' } = {}) {
   <div class="conv-foot">
     <button class="btn" type="button" id="${id}-play">Play the call</button>
     <button class="btn ghost" type="button" id="${id}-all">Show it all at once</button>
+    ${AUDIO ? `<button class="btn ghost snd" type="button" id="${id}-snd"
+      aria-pressed="true">Sound on</button>` : ''}
     <span class="fine" id="${id}-state">The whole call. Nothing is hidden.</span>
   </div>
 </div>
+${AUDIO ? `<p class="fine voices">You are hearing the receptionist's real
+  voice — the same one your patients would. The caller is a second synthetic
+  voice reading the script: no patient was recorded.</p>` : ''}
 <script>
 (function(){
   var CALLS = ${data};
@@ -383,6 +416,18 @@ function conversationDemo({ id = 'conv' } = {}) {
   var all   = document.getElementById(${JSON.stringify(id + '-all')});
   var state = document.getElementById(${JSON.stringify(id + '-state')});
   var lang = 'te-IN', run = 0, timer = null;
+  var snd   = document.getElementById(${JSON.stringify(id + '-snd')});
+
+  // One element reused for every line. Created once, from a click, so the
+  // browser counts it as user-initiated and will let it play.
+  var audio = snd ? new Audio() : null;
+  if (audio) { audio.preload = 'auto'; }
+  var sound = !!audio;
+  // While a line is being spoken this holds the one function that moves the
+  // call on. Muting has to call it, because muting tears down the 'ended'
+  // handler that would otherwise have done so — without this the demo sits
+  // silent until the watchdog fires, which reads as a hang.
+  var advance = null;
 
   // Someone who has asked their system for less motion wants the content, not
   // the performance: they get the whole call at once and no typing dots.
@@ -403,10 +448,19 @@ function conversationDemo({ id = 'conv' } = {}) {
     return n;
   }
   function clear(){ while (log.firstChild) log.removeChild(log.firstChild); }
+  function hush(){
+    // Abandoning a run must silence it too, or the old line keeps talking
+    // over the new one after a language switch or "Show it all at once".
+    advance = null;
+    if (!audio) return;
+    audio.onended = null; audio.onerror = null;
+    try { audio.pause(); } catch (e) {}
+    audio.removeAttribute('src');
+  }
   function toBottom(){ log.scrollTop = log.scrollHeight; }
 
   function showAll(){
-    run++; clearTimeout(timer); clear();
+    run++; clearTimeout(timer); hush(); clear();
     CALLS[lang].turns.forEach(function(t){
       log.appendChild(turnNode(t));
       if (t.toolResult) log.appendChild(el('div','ev',t.toolResult));
@@ -421,9 +475,14 @@ function conversationDemo({ id = 'conv' } = {}) {
   }
 
   function playCall(){
-    if (still) return showAll();
+    // Reduced motion means no animated typing dots — it does not mean no
+    // call. Short-circuiting to showAll() here would have made "Play the
+    // call" produce silence for these visitors, which reads as broken. They
+    // get the same sequence, just without the dots; "Show it all at once" is
+    // still there for anyone who wants the transcript immediately.
+    if (still && !sound) return showAll();
     var mine = ++run, turns = CALLS[lang].turns, i = 0;
-    clearTimeout(timer); clear();
+    clearTimeout(timer); hush(); clear();
     play.disabled = true;
     log.setAttribute('aria-busy','true');
     state.textContent = 'Playing at the speed it is spoken\\u2026';
@@ -438,7 +497,7 @@ function conversationDemo({ id = 'conv' } = {}) {
       }
       var t = turns[i++];
       // The agent pauses to think before it speaks; the caller does not.
-      var think = t.who === 'agent' ? el('div','typing') : null;
+      var think = (t.who === 'agent' && !still) ? el('div','typing') : null;
       if (think){
         think.appendChild(el('i')); think.appendChild(el('i')); think.appendChild(el('i'));
         log.appendChild(think); toBottom();
@@ -449,7 +508,36 @@ function conversationDemo({ id = 'conv' } = {}) {
         log.appendChild(turnNode(t));
         if (t.toolResult) log.appendChild(el('div','ev',t.toolResult));
         toBottom();
-        timer = setTimeout(next, Math.min(2600, t.ms));
+        // With sound on, the next line waits for this one to finish being
+        // spoken, so the transcript can never run ahead of the voice. With
+        // sound off, or if the clip will not play, the recorded duration is
+        // used instead and the pacing is identical.
+        if (sound && audio && t.audio){
+          var done = false;
+          var go = function(){
+            if (done || mine !== run) return;
+            done = true;
+            advance = null;
+            audio.onended = null; audio.onerror = null;
+            timer = setTimeout(next, 260);
+          };
+          advance = go;
+          audio.onended = go;
+          audio.onerror = go;
+          audio.src = t.audio;
+          var p = audio.play();
+          if (p && p.catch) p.catch(function(){
+            // Autoplay refused, or the file is missing: carry on silently
+            // rather than stopping the demo in the middle of a call.
+            sound = false;
+            if (snd){ snd.setAttribute('aria-pressed','false'); snd.textContent = 'Sound off'; }
+            go();
+          });
+          // A clip that never fires either event must not strand the player.
+          timer = setTimeout(go, t.ms + 2500);
+        } else {
+          timer = setTimeout(next, Math.min(2600, t.ms));
+        }
       }, think ? 650 : 220);
     }
     next();
@@ -466,6 +554,15 @@ function conversationDemo({ id = 'conv' } = {}) {
     showAll();
   });
   play.addEventListener('click', playCall);
+  if (snd) snd.addEventListener('click', function(){
+    sound = !sound;
+    snd.setAttribute('aria-pressed', String(sound));
+    snd.textContent = sound ? 'Sound on' : 'Sound off';
+    // Turning it off mid-call stops the current line at once; the written
+    // demo keeps going on the recorded timings.
+    // Grab it before hush(), which clears it.
+    if (!sound){ var go = advance; hush(); if (go) go(); }
+  });
   all.addEventListener('click', showAll);
 
   // Start on the whole thing, so the page is useful before anyone clicks and

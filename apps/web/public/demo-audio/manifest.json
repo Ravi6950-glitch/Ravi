@@ -1,0 +1,188 @@
+{
+  "te-IN": [
+    {
+      "file": "te-IN-00.mp3",
+      "ms": 4416,
+      "speaker": "priya",
+      "sha": "b42f6e082971b778"
+    },
+    {
+      "file": "te-IN-01.mp3",
+      "ms": 4920,
+      "speaker": "priya",
+      "sha": "56c9857a380ebb3f"
+    },
+    {
+      "file": "te-IN-02.mp3",
+      "ms": 4152,
+      "speaker": "aditya",
+      "sha": "b97f3027056ee7b5"
+    },
+    {
+      "file": "te-IN-03.mp3",
+      "ms": 7560,
+      "speaker": "priya",
+      "sha": "8447614bc8d01189"
+    },
+    {
+      "file": "te-IN-04.mp3",
+      "ms": 2352,
+      "speaker": "aditya",
+      "sha": "036e14c6a2c991f0"
+    },
+    {
+      "file": "te-IN-05.mp3",
+      "ms": 2448,
+      "speaker": "priya",
+      "sha": "1e287c0fb508aa6f"
+    },
+    {
+      "file": "te-IN-06.mp3",
+      "ms": 1680,
+      "speaker": "aditya",
+      "sha": "c981eef6d0376572"
+    },
+    {
+      "file": "te-IN-07.mp3",
+      "ms": 7392,
+      "speaker": "priya",
+      "sha": "fa27f247dd0a9cf4"
+    },
+    {
+      "file": "te-IN-08.mp3",
+      "ms": 5352,
+      "speaker": "aditya",
+      "sha": "1ff5135847db00ab"
+    },
+    {
+      "file": "te-IN-09.mp3",
+      "ms": 6192,
+      "speaker": "priya",
+      "sha": "3b1000ff570a187e"
+    }
+  ],
+  "hi-IN": [
+    {
+      "file": "hi-IN-00.mp3",
+      "ms": 5016,
+      "speaker": "priya",
+      "sha": "bacf859f2ba5eaf0"
+    },
+    {
+      "file": "hi-IN-01.mp3",
+      "ms": 5688,
+      "speaker": "priya",
+      "sha": "30a18bb334f2f8d5"
+    },
+    {
+      "file": "hi-IN-02.mp3",
+      "ms": 2784,
+      "speaker": "aditya",
+      "sha": "557fd68a08f991a9"
+    },
+    {
+      "file": "hi-IN-03.mp3",
+      "ms": 6888,
+      "speaker": "priya",
+      "sha": "d98c97a369925a99"
+    },
+    {
+      "file": "hi-IN-04.mp3",
+      "ms": 2112,
+      "speaker": "aditya",
+      "sha": "9dd4cbee44af217b"
+    },
+    {
+      "file": "hi-IN-05.mp3",
+      "ms": 2448,
+      "speaker": "priya",
+      "sha": "1eaf705b7492da9f"
+    },
+    {
+      "file": "hi-IN-06.mp3",
+      "ms": 1608,
+      "speaker": "aditya",
+      "sha": "dc9f622e8f322dda"
+    },
+    {
+      "file": "hi-IN-07.mp3",
+      "ms": 7728,
+      "speaker": "priya",
+      "sha": "fe92135e88375a7a"
+    },
+    {
+      "file": "hi-IN-08.mp3",
+      "ms": 3312,
+      "speaker": "aditya",
+      "sha": "5f54b8024692f67d"
+    },
+    {
+      "file": "hi-IN-09.mp3",
+      "ms": 4656,
+      "speaker": "priya",
+      "sha": "0bf4b8b79e3b9dd9"
+    }
+  ],
+  "en-IN": [
+    {
+      "file": "en-IN-00.mp3",
+      "ms": 4416,
+      "speaker": "priya",
+      "sha": "9c88432de5b2effd"
+    },
+    {
+      "file": "en-IN-01.mp3",
+      "ms": 3888,
+      "speaker": "priya",
+      "sha": "2252eb62d259abf3"
+    },
+    {
+      "file": "en-IN-02.mp3",
+      "ms": 3216,
+      "speaker": "aditya",
+      "sha": "3fdee72a39698054"
+    },
+    {
+      "file": "en-IN-03.mp3",
+      "ms": 5952,
+      "speaker": "priya",
+      "sha": "32809e4490e7bd94"
+    },
+    {
+      "file": "en-IN-04.mp3",
+      "ms": 1680,
+      "speaker": "aditya",
+      "sha": "db8588991e2a52a5"
+    },
+    {
+      "file": "en-IN-05.mp3",
+      "ms": 2448,
+      "speaker": "priya",
+      "sha": "cbcc17126deb04ef"
+    },
+    {
+      "file": "en-IN-06.mp3",
+      "ms": 1608,
+      "speaker": "aditya",
+      "sha": "4eded0387951af14"
+    },
+    {
+      "file": "en-IN-07.mp3",
+      "ms": 6888,
+      "speaker": "priya",
+      "sha": "1296f16db08e9565"
+    },
+    {
+      "file": "en-IN-08.mp3",
+      "ms": 3048,
+      "speaker": "aditya",
+      "sha": "34ee2ff13e16c378"
+    },
+    {
+      "file": "en-IN-09.mp3",
+      "ms": 5352,
+      "speaker": "priya",
+      "sha": "ec44d6e06fd03102"
+    }
+  ]
+}

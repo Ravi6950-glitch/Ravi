@@ -3,6 +3,8 @@
 // deploys to any host with `node src/server.js`.
 
 const http = require('node:http');
+const fs = require('node:fs');
+const nodePath = require('node:path');
 const { Pool } = require('pg');
 
 const brand = require('../../../brand.config');
@@ -19,6 +21,7 @@ const { maskPhone } = require('../../../packages/core/src/phone');
 // service-specific name wins so that running both locally does not put them on
 // the same socket.
 const PORT = Number(process.env.WEB_PORT || process.env.PORT || 3000);
+const PUBLIC_DIR = nodePath.join(__dirname, '..', 'public');
 const DEMO = !process.env.DATABASE_URL;   // run the storefront with no database
 
 const pool = DEMO ? null : new Pool({ connectionString: process.env.DATABASE_URL });
@@ -334,6 +337,35 @@ const server = http.createServer(async (req, res) => {
         console.error('[health]', e.message);
         return send(res, 503, JSON.stringify({ ok: false, error: 'database' }), 'application/json');
       }
+    }
+
+    // ---------------------------------------------------- static
+    // Only the demo audio, and only ever files that are already inside
+    // PUBLIC_DIR. The name is matched against a strict pattern rather than
+    // sanitised, so there is nothing for "..", a URL-encoded slash, a null
+    // byte or a symlink name to slip through: anything not of the exact
+    // shape "te-IN-07.mp3" or "manifest.json" is simply not a route.
+    if (path.startsWith('/demo-audio/')) {
+      const name = path.slice('/demo-audio/'.length);
+      if (!/^(?:[a-z]{2}-[A-Z]{2}-\d{2}\.mp3|manifest\.json)$/.test(name)) {
+        return send(res, 404, 'not found', 'text/plain');
+      }
+      const file = nodePath.join(PUBLIC_DIR, 'demo-audio', name);
+      let data;
+      try {
+        data = fs.readFileSync(file);
+      } catch {
+        return send(res, 404, 'not found', 'text/plain');
+      }
+      const type = name.endsWith('.json') ? 'application/json' : 'audio/mpeg';
+      // The clips are regenerated only by hand and are named per language and
+      // turn, so a long cache is safe and keeps a replay off the network.
+      res.writeHead(200, {
+        'Content-Type': type,
+        'Content-Length': data.length,
+        'Cache-Control': 'public, max-age=604800, immutable',
+      });
+      return res.end(req.method === 'HEAD' ? undefined : data);
     }
 
     // ---------------------------------------------------- pages
